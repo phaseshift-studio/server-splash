@@ -11,19 +11,22 @@
   h1 { font-size: 2rem; color: #c0caf5; margin-bottom: .25rem; letter-spacing: -.02em; }
   .subtitle { color: #565f89; margin-bottom: .9rem; font-size: .95rem; }
 
-  /* header: identity on the left, machine gauges + controls on the right */
-  .masthead { display: flex; align-items: flex-start; gap: 2rem; margin: 0 0 .75rem; }
-  .identity { flex: 1 1 auto; min-width: 0; }
-  .masthead-side { flex: 0 1 46%; max-width: 760px; min-width: 0;
-                   display: flex; flex-direction: column; gap: .55rem; }
-  .masthead-side .gpu-section, .masthead-side .sys-section { margin: 0; }
-  .masthead-side .gpu-grid, .masthead-side .sys-grid { display: flex; flex-wrap: wrap; gap: .55rem; }
-  .masthead-side .gpu-card, .masthead-side .sys-card { flex: 1 1 220px; padding: .7rem .85rem; }
-  .masthead-side .sys-value { font-size: 1.4rem; }
-  .masthead-side .toolbar { margin: 0; justify-content: flex-end; }
-  @media (max-width: 1100px) {
-    .masthead { flex-direction: column; gap: 1.25rem; }
-    .masthead-side { flex: none; width: 100%; max-width: none; }
+  /* header: identity on the left; the machine gauges sit underneath, as a row */
+  .masthead { margin: 0 0 .75rem; }
+  .identity { min-width: 0; }
+  .machine-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+                   gap: .55rem; margin: 0 0 .55rem; }
+  /* Flatten the generated section/grid wrappers so every gauge is one strip item. */
+  .machine-strip .gpu-section, .machine-strip .sys-section,
+  .machine-strip .gpu-grid, .machine-strip .sys-grid { display: contents; }
+  .machine-strip .gpu-card, .machine-strip .sys-card { min-width: 0; padding: .7rem .85rem; }
+  .machine-strip .sys-value { font-size: 1.4rem; }
+  /* A host with no GPUs only has CPU + Memory: keep those two compact and right-aligned
+     instead of stretching them across the whole row. */
+  .machine-strip:not(:has(.gpu-card)) {
+    width: min(100%, 760px);
+    margin-left: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   /* system facts under the title */
@@ -175,20 +178,20 @@
       <span class="chip chip-live" id="speed-chip" hidden></span>
     </div>
   </div>
-
-  <div class="masthead-side">
-    <!-- GPU_SECTION -->
-
-    <!-- SYSTEM_SECTION -->
-
-    <div class="toolbar">
-      <span class="toolbar-note" id="toolbar-note"></span>
-      <button id="speedtest" type="button">Test speed</button>
-      <button id="refresh" type="button">Re-check status</button>
-      <button id="resync" type="button">Resync with server</button>
-    </div>
-  </div>
 </header>
+
+<section class="machine-strip">
+  <!-- GPU_SECTION -->
+
+  <!-- SYSTEM_SECTION -->
+</section>
+
+<div class="toolbar">
+  <span class="toolbar-note" id="toolbar-note"></span>
+  <button id="speedtest" type="button">Test speed</button>
+  <button id="refresh" type="button">Re-check status</button>
+  <button id="resync" type="button">Resync with server</button>
+</div>
 
 <!-- PEERS -->
 
