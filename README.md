@@ -52,6 +52,13 @@ the next regeneration.
 `overrides.toml`. The generated HTML is never the source of truth, so regenerating
 never loses your edits.
 
+**Script services.** Not everything worth watching is a port. Declare a shell command in
+`services.toml`, or pick a read-only check from the built-in catalog at deploy time, and it
+becomes a tile that runs it and shows live stdout (ANSI colours included), stderr and the
+exit code in a modal, with a run-state LED. **Repeat** re-runs it every 5 s–30 min while
+the modal stays open. Live output needs `splash --serve`; the dashboard is
+unauthenticated, so declare read-only scripts only.
+
 **Never destroys what it replaces.** Before deploying over an existing page it copies
 what it is about to overwrite, and prints the restore command.
 
@@ -147,6 +154,8 @@ These exist so a container needs no config file — see `docker-compose.yml`.
 | `SPLASH_INLINE_ICONS` | `true` | Embed icons in the page rather than writing `icons/`. |
 | `SPLASH_MODULES` | – | Sub-dashboards to build: `"Ollama Dashboard"`, `"systemd"`, `"cron"`. |
 | `SPLASH_OVERRIDES` | `~/.config/server-splash/overrides.toml` | Curation rules. |
+| `SPLASH_SERVICES` | `~/.config/server-splash/services.toml` | Shell commands to show as tiles. See [Adding script services](#adding-script-services). |
+| `SPLASH_SCRIPTS` | – | Built-in scripts to add, e.g. `"disk-usage,memory"` or `"all"`. See [Built-in script services](#built-in-script-services). |
 | `SPLASH_PEERS` | `~/.config/server-splash/peers.toml` | Other splash machines to link. |
 | `SPLASH_LAN` | `true` | Find and announce dashboards over mDNS. |
 | `SPLASH_LAN_ANNOUNCE` | `true` | Announce this dashboard over mDNS (only while serving). |
@@ -179,6 +188,8 @@ title = "Home Server"
 
 # Other dashboards: the manual list, and the two ways to fill it in.
 peers_file = "/etc/server-splash/peers.toml"
+services_file = "/etc/server-splash/services.toml"   # declared shell services
+scripts = ["disk-usage", "memory", "kernel"]         # or "all" for the built-in catalog
 lan = true               # mDNS discovery (announce + browse)
 federation = true        # learn from the peers in peers.toml
 publish_peers = true     # serve /peers.json -- false on a public host
@@ -215,6 +226,117 @@ hidden = true
 ```
 
 `icon` may be an emoji, an image path (`icons/my-logo.png`) or a URL.
+
+### Adding script services
+
+Not everything worth a tile is a port. Disk usage, RAM, a backup check, the last rsync —
+declare a shell command and it becomes a tile that runs it and shows the result.
+
+Declarations live in their own file, `services.toml` — by default
+`~/.config/server-splash/services.toml`. `--services <FILE>`, `SPLASH_SERVICES` or
+`services_file` point somewhere else.
+
+```bash
+splash --scaffold-services     # write a documented starter file, then edit it
+```
+
+[`examples/services.toml`](examples/services.toml) is a runnable example: three
+read-only commands every stock Linux box has, with coloured headings so you can see
+ANSI output working. Try it with no configuration at all:
+
+```bash
+splash --serve --services examples/services.toml
+```
+
+```toml
+[[service]]
+id = "disk-usage"
+name = "Disk usage"
+desc = "Filesystem capacity in human units"
+icon = "💾"
+group = "System"
+command = 'printf "\033[1;36mDisk usage\033[0m\n"; df -h'
+timeout_secs = 10
+```
+
+The file also runs `free -h` and `uname -a`; copy it, then swap in your own commands.
+
+| Field | What it does |
+| --- | --- |
+| `id` | URL-safe tile id — letters, digits, `.`, `_` or `-`. Slugified from `name` when omitted. |
+| `name` | Tile title. Required. |
+| `desc` | One line under the name. |
+| `icon` | Emoji, an image path, or a URL. Defaults to 📜. |
+| `group` | Section heading the tile is filed under. Defaults to `Scripts`. |
+| `command` | Command to run, via `/bin/sh -c`. Required. |
+| `timeout_secs` | Give up after this many seconds. Defaults to `10`. |
+| `max_bytes` | Cap on the captured stdout and stderr. Defaults to `262144` (256 KiB). |
+| `cwd` | Working directory the command runs in; `~` is expanded. |
+| `enabled` | `false` keeps the entry in the file but off the page. Defaults to `true`. |
+
+`timeout_secs` and `max_bytes` are clamped to 1–300 seconds and 1 KiB–4 MiB, so one entry
+cannot pin a request or a server thread forever.
+
+Clicking a tile asks the dashboard to run its command: the page POSTs to
+`/_splash/run/<id>` and shows stdout in a modal, stderr separately, with the exit
+code and how long it took. The command runs on the dashboard host. A small LED in the
+modal header is yellow while it runs, then green on success or red on failure.
+
+ANSI colour codes in stdout are rendered, so a build tool's red failures and green
+passes survive. Commands run with `CLICOLOR_FORCE=1`, `FORCE_COLOR=1` and
+`TERM=xterm-256color`, so tools that normally drop colour when stdout is a pipe still
+emit it; the dashboard's own console settings do not leak into the panel. While the
+modal is open, **Repeat** re-runs the command on 5 s, 15 s, 30 s, 45 s, 1 min, 2 min,
+5 min or 30 min; closing the dialog clears the timer and returns the selector to `off`,
+so nothing is remembered.
+
+That endpoint is part of `splash --serve` — the default container mode. A page deployed
+statically (`--auto --deploy`, nginx, Apache) still shows the tiles, but clicking one
+answers `Live output is only available when this page is served by splash --serve.`
+
+> **The dashboard has no authentication.** Anyone who can reach it can run every command
+> declared in `services.toml`. Only declare read-only, diagnostic scripts — nothing that
+> writes, restarts a service, or takes input from the page. Commands run with the
+> dashboard's own privileges (root inside the container by default), so keep the file and
+> the scripts root-owned and not writable by anyone else, and do not enable this on a host
+> reachable from the public internet.
+
+### Built-in script services
+
+Writing `services.toml` is optional. A read-only catalog of common checks ships with
+`splash`, and you can pick entries when you deploy:
+
+- the interactive wizard asks **Add built-in scripts (optional)** near the end;
+- non-interactive runs take `--scripts id[,id...]` (or `all` / `none`);
+- containers can set `SPLASH_SCRIPTS` instead;
+- the choice is remembered as `scripts = [...]` in `splash-config.toml`.
+
+```bash
+splash --list-scripts                                  # show the catalog
+splash --serve --scripts disk-usage,memory,kernel
+SPLASH_SCRIPTS=all splash --serve
+```
+
+| id | what it shows | needs |
+| --- | --- | --- |
+| `disk-usage` | `df -h` | coreutils |
+| `memory` | `free -h` | procps |
+| `kernel` | `uname -a` | coreutils |
+| `uptime-load` | `uptime` plus `/proc/loadavg` | coreutils |
+| `cpu-info` | core count and model name from `/proc/cpuinfo` | coreutils |
+| `inodes` | `df -i` | coreutils |
+| `top-processes` | busiest processes by CPU/memory (`ps`, first 15) | procps |
+| `reboot-required` | whether `/var/run/reboot-required` exists | any Linux |
+| `listening-ports` | `ss -ltnp`, falling back to `netstat` | iproute2 or net-tools |
+| `interfaces` | `ip -brief addr`, falling back to `/proc/net/dev` | iproute2 (optional) |
+| `failed-units` | `systemctl --failed` | systemd |
+| `journal-errors` | `journalctl -p err -n 20` | systemd |
+| `docker-containers` | `docker ps` with names, status and ports | Docker |
+
+Every command is read-only and prints a short fallback message when the tool it wants is
+missing. Built-ins merge with `services.toml`: if both define the same `id`, the file
+wins. The same unauthenticated-dashboard warning applies — anyone who can reach the page
+can run these commands.
 
 ### Linking other machines
 

@@ -13,14 +13,27 @@ use std::time::Duration;
 /// How long a client has to send its request before we give up on it.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// One declared command at a time.
+///
+/// The page disables its own button while a run is in flight, but that is guidance, not
+/// a limit: several tabs or a LAN client can still ask. Serialising here keeps a slow
+/// command from stacking up a thread and a child process per click.
+static RUN_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Where a request goes: one of this server's own endpoints, or a file under the root.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Route<'a> {
     Health,
     /// The live peer list behind the page's Resync button.
     LivePeers,
+    /// Run a declared script service (`/_splash/run/<id>`), POST only.
+    RunScript(&'a str),
     File(&'a str),
 }
+
+/// Path prefix for the script endpoint. Kept here so the router, the tests and the
+/// generated page (through the contract) cannot drift apart.
+pub(crate) const RUN_PREFIX: &str = "/_splash/run/";
 
 /// Classify a request path. Split out from the request loop so it can be tested without a
 /// socket.
@@ -31,16 +44,26 @@ pub(crate) fn route(path: &str) -> Route<'_> {
     if path == crate::live::LIVE_PATH {
         return Route::LivePeers;
     }
+    if let Some(id) = path.strip_prefix(RUN_PREFIX) {
+        return Route::RunScript(id);
+    }
     Route::File(path)
 }
 
 /// Serve `root` on `port` until the process is killed.
 ///
 /// `live` is present when this binary is the one serving the page, and answers the peer
-/// endpoint the Resync button calls. When the page is deployed to another web server that
-/// endpoint does not exist there, and the button falls back to what the page was built
-/// with.
-pub(crate) fn serve(root: &Path, port: u16, live: Option<crate::live::Context>) -> Result<(), String> {
+/// endpoint the Resync button calls. `scripts` is the declared-services file, consulted
+/// per request so an edit takes effect on the next click rather than at restart. When
+/// the page is deployed to another web server neither endpoint exists there, and the
+/// buttons fall back to what the page was built with.
+pub(crate) fn serve(
+    root: &Path,
+    port: u16,
+    live: Option<crate::live::Context>,
+    scripts: PathBuf,
+    builtin_scripts: Vec<String>,
+) -> Result<(), String> {
     let listener = TcpListener::bind(("0.0.0.0", port))
         .map_err(|e| format!("cannot listen on port {port}: {e}"))?;
 
@@ -49,10 +72,12 @@ pub(crate) fn serve(root: &Path, port: u16, live: Option<crate::live::Context>) 
             Ok(stream) => {
                 let root = root.to_path_buf();
                 let live = live.clone();
+                let scripts = scripts.clone();
+                let builtins = builtin_scripts.clone();
                 // One thread per request: the traffic here is a browser and a few
                 // health checks, not a workload.
                 std::thread::spawn(move || {
-                    if let Err(e) = handle(stream, &root, live.as_ref()) {
+                    if let Err(e) = handle(stream, &root, live.as_ref(), &scripts, &builtins) {
                         // A client that hangs up mid-response is routine, not an error
                         // worth printing on every page load.
                         let _ = e;
@@ -75,7 +100,13 @@ pub(crate) fn check(port: u16) -> bool {
     .is_ok()
 }
 
-fn handle(stream: TcpStream, root: &Path, live: Option<&crate::live::Context>) -> std::io::Result<()> {
+fn handle(
+    stream: TcpStream,
+    root: &Path,
+    live: Option<&crate::live::Context>,
+    scripts: &Path,
+    builtin_scripts: &[String],
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(READ_TIMEOUT))?;
 
@@ -87,34 +118,127 @@ fn handle(stream: TcpStream, root: &Path, live: Option<&crate::live::Context>) -
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("/");
 
-    // Drain the headers so the client is not left waiting on us.
+    // The one header the script endpoint trusts, plus the body length so a POST can be
+    // drained instead of leaving unread bytes to turn the close into a reset.
+    let mut run_allowed = false;
+    let mut content_length: Option<usize> = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
             break;
         }
+        let Some((name, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        if name.trim().eq_ignore_ascii_case("x-splash-run") && value == "1" {
+            run_allowed = true;
+        }
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            content_length = value.parse().ok();
+        }
+    }
+    if let Some(len) = content_length.filter(|len| *len > 0 && *len <= 64 * 1024) {
+        let mut sink = std::io::sink();
+        let _ = std::io::copy(&mut reader.take(len as u64), &mut sink);
     }
 
     let mut stream = stream;
-    if method != "GET" && method != "HEAD" {
-        return respond(&mut stream, 405, "text/plain; charset=utf-8", b"method not allowed", method == "HEAD");
-    }
-
-    let path = target.split(['?', '#']).next().unwrap_or("/");
+    let read_only = matches!(method, "GET" | "HEAD");
     let head_only = method == "HEAD";
+    let path = target.split(['?', '#']).next().unwrap_or("/");
 
     match route(path) {
-        Route::Health => respond(&mut stream, 200, "text/plain; charset=utf-8", b"ok\n", head_only),
-        Route::LivePeers => match live {
-            Some(live) => {
-                // Assembled per request, because the whole point is that it reflects the
-                // mDNS browse right now rather than at the last regeneration.
-                let body = live.peers_json();
-                respond(&mut stream, 200, "application/json", body.as_bytes(), head_only)
+        Route::RunScript(raw_id) => {
+            if method != "POST" {
+                return respond(
+                    &mut stream,
+                    405,
+                    "application/json",
+                    br#"{"error":"method not allowed"}"#,
+                    head_only,
+                );
             }
-            None => respond(&mut stream, 404, "text/plain; charset=utf-8", b"not found", head_only),
-        },
+            if !run_allowed {
+                return respond(
+                    &mut stream,
+                    403,
+                    "application/json",
+                    br#"{"error":"missing X-Splash-Run header"}"#,
+                    head_only,
+                );
+            }
+            let id = percent_decode(raw_id);
+            if !valid_script_id(&id) {
+                return respond(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    br#"{"error":"invalid script service id"}"#,
+                    head_only,
+                );
+            }
+
+            let declared = crate::scripts::load_effective(
+                scripts,
+                crate::builtin_scripts::resolve(builtin_scripts),
+            );
+            let Some(script) = declared.iter().find(|s| s.id == id) else {
+                let body = serde_json::json!({ "error": format!("unknown script service {id:?}") })
+                    .to_string();
+                return respond(&mut stream, 404, "application/json", body.as_bytes(), head_only);
+            };
+
+            let run = {
+                // Poisoning only means an earlier run panicked; the next click should
+                // still work rather than turn the endpoint off for the process lifetime.
+                let _gate = RUN_GATE.lock().unwrap_or_else(|e| e.into_inner());
+                crate::scripts::run(script)
+            };
+            if let Some(error) = &run.error {
+                let body = serde_json::json!({
+                    "id": &script.id,
+                    "name": &script.name,
+                    "error": error,
+                })
+                .to_string();
+                return respond(&mut stream, 500, "application/json", body.as_bytes(), head_only);
+            }
+            let body = serde_json::json!({
+                "id": &script.id,
+                "name": &script.name,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
+                "exit_code": run.exit_code,
+                "timed_out": run.timed_out,
+                "truncated": run.truncated,
+                "duration_ms": run.duration_ms,
+            })
+            .to_string();
+            respond(&mut stream, 200, "application/json", body.as_bytes(), head_only)
+        }
+        Route::Health => {
+            if !read_only {
+                return respond(&mut stream, 405, "text/plain; charset=utf-8", b"method not allowed", head_only);
+            }
+            respond(&mut stream, 200, "text/plain; charset=utf-8", b"ok\n", head_only)
+        }
+        Route::LivePeers => {
+            if !read_only {
+                return respond(&mut stream, 405, "text/plain; charset=utf-8", b"method not allowed", head_only);
+            }
+            match live {
+                Some(live) => {
+                    // Assembled per request, because the whole point is that it reflects the
+                    // mDNS browse right now rather than at the last regeneration.
+                    let body = live.peers_json();
+                    respond(&mut stream, 200, "application/json", body.as_bytes(), head_only)
+                }
+                None => respond(&mut stream, 404, "text/plain; charset=utf-8", b"not found", head_only),
+            }
+        }
         Route::File(path) => {
+            if !read_only {
+                return respond(&mut stream, 405, "text/plain; charset=utf-8", b"method not allowed", head_only);
+            }
             let Some(file) = resolve(root, path) else {
                 return respond(&mut stream, 400, "text/plain; charset=utf-8", b"bad request", head_only);
             };
@@ -124,6 +248,15 @@ fn handle(stream: TcpStream, root: &Path, live: Option<&crate::live::Context>) -
             }
         }
     }
+}
+
+/// Script ids are URL segments chosen by the operator, so validate them the same way
+/// the loader does: no traversal, no empty segment, no surprises in the log.
+fn valid_script_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Map a URL path onto a file inside `root`, refusing anything that escapes it.
@@ -202,8 +335,10 @@ fn respond(
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        500 => "Internal Server Error",
         _ => "Error",
     };
     let header = format!(
@@ -245,12 +380,24 @@ mod tests {
     fn routes_its_own_endpoints_before_the_document_root() {
         assert_eq!(route("/healthz"), Route::Health);
         assert_eq!(route("/_splash/peers"), Route::LivePeers);
+        assert_eq!(route("/_splash/run/disk-health"), Route::RunScript("disk-health"));
         // Everything else is a file, including paths that only look like endpoints.
         assert_eq!(route("/"), Route::File("/"));
         assert_eq!(route("/_splash/other"), Route::File("/_splash/other"));
+        assert_eq!(route("/_splash/run"), Route::File("/_splash/run"));
         assert_eq!(route("/peers.json"), Route::File("/peers.json"));
         // Query strings are stripped before routing, so the cache-buster is harmless.
         assert_eq!(route("/_splash/peers?cb=1"), Route::File("/_splash/peers?cb=1"));
+    }
+
+    #[test]
+    fn script_ids_are_one_safe_path_segment() {
+        assert!(valid_script_id("disk-health"));
+        assert!(valid_script_id("disk_health.2"));
+        assert!(!valid_script_id(""));
+        assert!(!valid_script_id("a/b"));
+        assert!(!valid_script_id("../etc/passwd"));
+        assert!(!valid_script_id("has space"));
     }
 
     #[test]

@@ -22,3 +22,6 @@ dashboard.json
 splash-state.json
 agent-response.json
 splash-meta.json
+
+# Local declared script services (machine-specific commands; see README).
+/services.toml

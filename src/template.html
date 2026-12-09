@@ -8,8 +8,23 @@
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; background: #1a1b26; color: #a9b1d6; padding: 3rem 2rem; }
-  h1 { font-size: 2.4rem; color: #c0caf5; margin-bottom: .25rem; letter-spacing: -.02em; }
+  h1 { font-size: 2rem; color: #c0caf5; margin-bottom: .25rem; letter-spacing: -.02em; }
   .subtitle { color: #565f89; margin-bottom: .9rem; font-size: .95rem; }
+
+  /* header: identity on the left, machine gauges + controls on the right */
+  .masthead { display: flex; align-items: flex-start; gap: 2rem; margin: 0 0 .75rem; }
+  .identity { flex: 1 1 auto; min-width: 0; }
+  .masthead-side { flex: 0 1 46%; max-width: 760px; min-width: 0;
+                   display: flex; flex-direction: column; gap: .55rem; }
+  .masthead-side .gpu-section, .masthead-side .sys-section { margin: 0; }
+  .masthead-side .gpu-grid, .masthead-side .sys-grid { display: flex; flex-wrap: wrap; gap: .55rem; }
+  .masthead-side .gpu-card, .masthead-side .sys-card { flex: 1 1 220px; padding: .7rem .85rem; }
+  .masthead-side .sys-value { font-size: 1.4rem; }
+  .masthead-side .toolbar { margin: 0; justify-content: flex-end; }
+  @media (max-width: 1100px) {
+    .masthead { flex-direction: column; gap: 1.25rem; }
+    .masthead-side { flex: none; width: 100%; max-width: none; }
+  }
 
   /* system facts under the title */
   .sysbar { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1rem; }
@@ -35,8 +50,13 @@
   .sys-note { color: #565f89; margin-left: .3rem; font-size: .78rem; }
 
   /* service cards + health states */
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: .75rem; }
-  .card { background: #1e2030; border: 1px solid #292e42; border-radius: 6px; padding: 1rem 1.25rem; display: flex; align-items: center; gap: .6rem; transition: border-color .15s, background-color .3s; position: relative; }
+  /* Five compact cards across a wide page, fewer as it narrows. */
+  .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .55rem; }
+  @media (max-width: 1360px) { .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  @media (max-width: 1050px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 760px)  { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 520px)  { .grid { grid-template-columns: 1fr; } }
+  .card { min-width: 0; background: #1e2030; border: 1px solid #292e42; border-radius: 6px; padding: .7rem .85rem; display: flex; align-items: center; gap: .5rem; transition: border-color .15s, background-color .3s; position: relative; }
   .card:hover { border-color: #7aa2f7; cursor: pointer; }
   .card.status-unknown { border-color: #3d425a; }
   .card.status-down { border-color: #ff6e6e; background: linear-gradient(135deg, #3b1515 0%, #1e2030 40%); cursor: default; }
@@ -47,22 +67,22 @@
   .card.no-link:hover { border-color: #292e42; cursor: default; }
 
   @keyframes pulse-red { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
-  .status-icon { font-size: .8rem; line-height: 1; text-align: center; flex-shrink: 0; transition: color .3s; position: absolute; top: .65rem; right: .75rem; }
+  .status-icon { font-size: .72rem; line-height: 1; text-align: center; flex-shrink: 0; transition: color .3s; position: absolute; top: .5rem; right: .6rem; }
   .card.status-unknown .status-icon { color: #565f89; }
   .card.status-down .status-icon { color: #ff6e6e; animation: pulse-red 2s infinite; }
   .card.status-up .status-icon { color: #9ece6a; }
 
-  .icon { font-size: 1.6rem; display: inline-flex; align-items: center; flex-shrink: 0; }
+  .icon { font-size: 1.35rem; display: inline-flex; align-items: center; flex-shrink: 0; }
   /* Icons the service publishes about itself, mirrored locally at generate time. */
-  .icon-img { width: 1.7rem; height: 1.7rem; object-fit: contain; border-radius: 3px; }
+  .icon-img { width: 1.45rem; height: 1.45rem; object-fit: contain; border-radius: 3px; }
   .info { flex: 1; min-width: 0; }
-  .name { color: #c0caf5; font-weight: 600; font-size: .95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .desc { color: #565f89; font-size: .78rem; margin-top: .15rem; }
+  .name { color: #c0caf5; font-weight: 600; font-size: .86rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .desc { color: #565f89; font-size: .7rem; margin-top: .1rem; }
 
-  .link-wrap { display: flex; align-items: center; gap: .4rem; flex-shrink: 0; text-align: right; }
-  .link { color: #7aa2f7; font-size: .75rem; white-space: nowrap; }
-  .protocol { color: #565f89; margin-right: .25rem; font-weight: normal; }
-  .locked { color: #565f89; font-size: .72rem; white-space: nowrap; }
+  .link-wrap { display: flex; align-items: center; gap: .25rem; flex-shrink: 0; text-align: right; }
+  .link { color: #7aa2f7; font-size: .7rem; white-space: nowrap; }
+  .protocol { color: #565f89; margin-right: .2rem; font-weight: normal; font-size: .68rem; }
+  .locked { color: #565f89; font-size: .68rem; white-space: nowrap; }
   footer { margin-top: 3rem; color: #3d425a; font-size: .72rem; text-align: center; }
   footer a { color: #565f89; text-decoration: none; border-bottom: 1px dotted #3d425a; }
   footer a:hover { color: #7aa2f7; border-bottom-color: #7aa2f7; }
@@ -78,36 +98,142 @@
   .peer-tag { background: #292e42; color: #7aa2f7; border-radius: 3px; padding: .1rem .35rem;
               font-size: .62rem; text-transform: uppercase; letter-spacing: .06em;
               margin-right: .45rem; flex-shrink: 0; }
+
+  /* ── script services: cards that run a local command ───────────── */
+  .script-card { font: inherit; color: inherit; text-align: left; width: 100%; cursor: pointer; }
+  .script-card:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 2px; }
+  .script-card[aria-busy="true"] { cursor: progress; border-color: #7aa2f7; }
+  .script-card .run-glyph { color: #7aa2f7; font-size: .95rem; line-height: 1; flex-shrink: 0; width: 1rem; text-align: center; }
+  .script-card:hover .run-glyph,
+  .script-card:focus-visible .run-glyph { color: #b9f27c; }
+  .script-card.status-unknown { border-color: #3d425a; }
+  .script-card.status-unknown:hover { border-color: #7aa2f7; }
+  .script-card.status-up { border-color: #9ece6a; }
+  .script-card.status-down { background: #1e2030; cursor: pointer; }
+  .script-card.status-up:hover { border-color: #9ece6a; }
+  .script-card.status-down:hover { border-color: #ff6e6e; }
+
+  /* ── run modal ────────────────────────────────────────────────── */
+  body.modal-open { overflow: hidden; }
+  .modal-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+                    padding: 1rem; background: rgba(0, 0, 0, .65); }
+  .modal-backdrop[hidden] { display: none; }
+  .modal { display: flex; flex-direction: column; width: min(92vw, 860px); max-height: 82vh;
+           background: #1e2030; border: 1px solid #292e42; border-radius: 8px;
+           box-shadow: 0 18px 48px rgba(0, 0, 0, .55); }
+  .modal-head { display: flex; align-items: center; gap: .5rem; padding: .8rem 1rem;
+                border-bottom: 1px solid #292e42; flex-shrink: 0; }
+  .modal-title { flex: 1; min-width: 0; color: #c0caf5; font-weight: 600; font-size: 1rem;
+                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run-led { width: .55rem; height: .55rem; border-radius: 50%; flex-shrink: 0;
+             background: #3d425a; transition: background-color .15s; }
+  .run-led[data-state="running"] { background: #e5f07a; animation: led-pulse 1s ease-in-out infinite; }
+  .run-led[data-state="ok"] { background: #9ece6a; }
+  .run-led[data-state="bad"] { background: #ff6e6e; }
+  @keyframes led-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  .modal-close { flex-shrink: 0; background: transparent; border: 1px solid transparent; border-radius: 4px;
+                 color: #565f89; font: inherit; font-size: 1.15rem; line-height: 1; padding: .1rem .45rem; cursor: pointer; }
+  .modal-close:hover { color: #ff6e6e; border-color: #292e42; }
+  .modal-close:focus-visible { color: #ff6e6e; border-color: #7aa2f7; outline: 2px solid #7aa2f7; outline-offset: 2px; }
+  .modal-body { padding: .9rem 1rem 1rem; overflow: auto; }
+  .modal-meta { min-height: 1.1em; margin: 0 0 .6rem; color: #565f89; font-size: .76rem; }
+  .modal-meta.ok { color: #9ece6a; }
+  .modal-meta.bad { color: #ff6e6e; }
+  .modal-meta.info { color: #7aa2f7; }
+  .modal-pre { margin: 0 0 .65rem; padding: .7rem .85rem; min-height: 3rem; max-height: 42vh;
+               background: #16161e; border: 1px solid #292e42; border-radius: 5px;
+               color: #a9b1d6; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+               font-size: .78rem; line-height: 1.5; white-space: pre-wrap; overflow: auto; }
+  .modal-pre.empty { color: #3d425a; font-style: italic; }
+  .modal-pre:focus-visible { outline: 1px solid #7aa2f7; outline-offset: 1px; }
+  .modal-err { margin: 0 0 .65rem; }
+  .modal-err summary { color: #7aa2f7; font-size: .76rem; cursor: pointer; margin-bottom: .4rem; }
+  .modal-err .modal-pre { color: #ff9e9e; border-color: #3b1f1f; max-height: 26vh; }
+  .modal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+  .modal-actions button { background: #1e2030; border: 1px solid #292e42; color: #7aa2f7;
+                          border-radius: 5px; padding: .35rem .8rem; font-size: .75rem; font-family: inherit; cursor: pointer; }
+  .modal-actions button:hover:not(:disabled) { border-color: #7aa2f7; color: #b9f27c; }
+  .modal-actions button:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 2px; }
+  .modal-actions button:disabled { opacity: .45; cursor: default; }
+  .modal-repeat { display: inline-flex; align-items: center; gap: .35rem; color: #565f89; font-size: .72rem; }
+  .modal-repeat select { background: #16161e; border: 1px solid #292e42; color: #a9b1d6;
+                         border-radius: 4px; padding: .22rem .35rem; font: inherit; font-size: .72rem; cursor: pointer; }
+  .modal-repeat select:hover { border-color: #7aa2f7; }
+  .modal-repeat select:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
+  .modal-hint { color: #565f89; font-size: .72rem; margin-left: auto; }
 </style>
 </head>
 <body>
 
-<h1><!-- TITLE --></h1>
-<p class="subtitle"><!-- SUBTITLE --></p>
+<header class="masthead">
+  <div class="identity">
+    <h1><!-- TITLE --></h1>
+    <p class="subtitle"><!-- SUBTITLE --></p>
 
-<div class="sysbar">
-<!-- SYS_CHIPS -->
-  <span class="chip chip-live" id="speed-chip" hidden></span>
-</div>
+    <div class="sysbar">
+    <!-- SYS_CHIPS -->
+      <span class="chip chip-live" id="speed-chip" hidden></span>
+    </div>
+  </div>
 
-<div class="toolbar">
-  <span class="toolbar-note" id="toolbar-note"></span>
-  <button id="speedtest" type="button">Test speed</button>
-  <button id="refresh" type="button">Re-check status</button>
-  <button id="resync" type="button">Resync with server</button>
-</div>
+  <div class="masthead-side">
+    <!-- GPU_SECTION -->
+
+    <!-- SYSTEM_SECTION -->
+
+    <div class="toolbar">
+      <span class="toolbar-note" id="toolbar-note"></span>
+      <button id="speedtest" type="button">Test speed</button>
+      <button id="refresh" type="button">Re-check status</button>
+      <button id="resync" type="button">Resync with server</button>
+    </div>
+  </div>
+</header>
 
 <!-- PEERS -->
-
-<!-- GPU_SECTION -->
-
-<!-- SYSTEM_SECTION -->
 
 <!-- GROUPS -->
 
 <!-- MODULES -->
 
 <footer><!-- FOOTER --></footer>
+
+<!-- script-run modal: output of a script: service, opened by its card -->
+<div class="modal-backdrop" id="run-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="run-title" aria-describedby="run-meta">
+    <div class="modal-head">
+      <span class="run-led" id="run-led" data-state="idle" aria-hidden="true"></span>
+      <span class="modal-title" id="run-title"></span>
+      <button type="button" class="modal-close" id="run-close" aria-label="Close dialog">&#x2715;</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-meta" id="run-meta" aria-live="polite"></p>
+      <pre class="modal-pre" id="run-stdout" tabindex="0" aria-label="Standard output"></pre>
+      <details class="modal-err" id="run-err-wrap" hidden>
+        <summary>stderr</summary>
+        <pre class="modal-pre" id="run-stderr" tabindex="0" aria-label="Standard error"></pre>
+      </details>
+      <div class="modal-actions">
+        <button type="button" id="run-again">Run again</button>
+        <button type="button" id="run-copy">Copy stdout</button>
+        <label class="modal-repeat" title="Re-run on this interval while the dialog stays open">Repeat
+          <select id="run-repeat" aria-label="Repeat interval">
+            <option value="0">off</option>
+            <option value="5">5 sec</option>
+            <option value="15">15 sec</option>
+            <option value="30">30 sec</option>
+            <option value="45">45 sec</option>
+            <option value="60">1 min</option>
+            <option value="120">2 min</option>
+            <option value="300">5 min</option>
+            <option value="1800">30 min</option>
+          </select>
+        </label>
+        <span class="modal-hint" id="run-note" aria-live="polite"></span>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script>
 // ─────────────────────────── service health ───────────────────────────
@@ -490,6 +616,467 @@ async function resync() {
     ? 'added ' + bits.join(' and ')
     : 'nothing new: ' + todo.length + ' ports probed');
 }
+
+// ─────────────────────────── script services ───────────────────────────
+// A `script:` card asks the server to run a local command. That endpoint only
+// exists when this page is being served by `splash --serve`; on a statically
+// hosted build the run is impossible and the modal says so. Every string that
+// comes back from the server is written with textContent, never innerHTML.
+const RUN_FALLBACK = 'Live output is only available when this page is served by splash --serve.';
+const RUN_FORBIDDEN = 'This page is not allowed to run scripts.';
+
+const runModal = document.getElementById('run-modal');
+const runTitleEl = document.getElementById('run-title');
+const runMetaEl = document.getElementById('run-meta');
+const runOutEl = document.getElementById('run-stdout');
+const runErrWrap = document.getElementById('run-err-wrap');
+const runErrEl = document.getElementById('run-stderr');
+const runAgainBtn = document.getElementById('run-again');
+const runCopyBtn = document.getElementById('run-copy');
+const runRepeatSel = document.getElementById('run-repeat');
+const runNoteEl = document.getElementById('run-note');
+const runCloseBtn = document.getElementById('run-close');
+const runLed = document.getElementById('run-led');
+
+let runInFlight = false;
+let runTriggerCard = null;
+let runReturnFocus = null;
+let runStdout = '';
+let runCopyTimer = 0;
+// Repeating is a property of this dialog being open, not a saved preference:
+// closing clears the timer and the next open starts at "off" again.
+let runRepeatTimer = 0;
+let runRepeatMs = 0;
+
+function scriptName(card) {
+  if (card) {
+    if (card.dataset.scriptName) return card.dataset.scriptName;
+    const nameEl = card.querySelector('.name');
+    if (nameEl && nameEl.textContent) return nameEl.textContent;
+  }
+  return 'script';
+}
+
+function setRunMeta(text, state) {
+  runMetaEl.textContent = text || '';
+  runMetaEl.className = 'modal-meta' + (state ? ' ' + state : '');
+}
+
+function setRunLed(state) {
+  if (runLed) runLed.dataset.state = state;
+}
+
+function resetRunOutput() {
+  runStdout = '';
+  runOutEl.textContent = '';
+  runOutEl.classList.remove('empty');
+  runErrWrap.hidden = true;
+  runErrWrap.open = false;
+  runErrEl.textContent = '';
+  runCopyBtn.disabled = true;
+  runNoteEl.textContent = '';
+}
+
+function clearRunRepeat() {
+  if (runRepeatTimer) {
+    clearTimeout(runRepeatTimer);
+    runRepeatTimer = 0;
+  }
+}
+
+// Called when the dialog opens: repeating is never restored from a previous visit.
+function resetRunRepeat() {
+  clearRunRepeat();
+  runRepeatMs = 0;
+  if (runRepeatSel) runRepeatSel.value = '0';
+}
+
+function scheduleRunRepeat() {
+  clearRunRepeat();
+  if (!runModal || runModal.hidden || runInFlight || runRepeatMs <= 0 || !runTriggerCard) return;
+  runRepeatTimer = setTimeout(() => {
+    runRepeatTimer = 0;
+    if (!runModal || runModal.hidden || runInFlight || !runTriggerCard) return;
+    runScript(runTriggerCard);
+  }, runRepeatMs);
+}
+
+function openRunDialog(card) {
+  if (!runModal || !runModal.hidden) return;
+  runTriggerCard = card;
+  runReturnFocus = document.activeElement;
+  runTitleEl.textContent = scriptName(card);
+  setRunMeta('', '');
+  resetRunOutput();
+  resetRunRepeat();
+  setRunLed('idle');
+  runModal.hidden = false;
+  document.body.classList.add('modal-open');
+  // Move focus into the dialog so Escape and Tab land somewhere sensible.
+  runCloseBtn.focus();
+}
+
+function closeRunDialog() {
+  if (!runModal || runModal.hidden) return;
+  // The repeat is a property of this dialog being open. Closing it ends the
+  // timer and resets the selector; nothing is stored anywhere.
+  clearRunRepeat();
+  runRepeatMs = 0;
+  if (runRepeatSel) runRepeatSel.value = '0';
+  runModal.hidden = true;
+  document.body.classList.remove('modal-open');
+  const back = (runTriggerCard && document.contains(runTriggerCard))
+    ? runTriggerCard
+    : runReturnFocus;
+  runTriggerCard = null;
+  runReturnFocus = null;
+  setRunLed('idle');
+  if (back && typeof back.focus === 'function') back.focus();
+}
+
+function formatDuration(ms) {
+  if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) return '\u2014';
+  if (ms < 1000) return Math.round(ms) + ' ms';
+  return (ms / 1000).toFixed(2) + ' s';
+}
+
+// ─────────────────────────── ANSI colour ───────────────────────────
+// Build commands often colour their output. The text is still inserted through
+// textContent; only the colours below ever become CSS, so an escape sequence
+// cannot smuggle markup into the page.
+const ANSI_16 = [
+  '#2a2e3a', '#ff6e6e', '#9ece6a', '#e5f07a', '#7aa2f7', '#bb9af7', '#7dcfff', '#a9b1d6',
+  '#565f89', '#ff9e9e', '#b9f27c', '#f0e68c', '#8ab4ff', '#c7a9ff', '#9ee7ff', '#c0caf5',
+];
+// SGR, OSC, any other CSI, and two-character escapes. Only the SGR branch is
+// interpreted; everything else is dropped as terminal control noise.
+const ANSI_RE = /\x1b\[([0-9;]*)m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]/g;
+
+function ansiRgb(r, g, b) {
+  const clamp = v => Math.max(0, Math.min(255, Number(v) || 0));
+  return 'rgb(' + clamp(r) + ', ' + clamp(g) + ', ' + clamp(b) + ')';
+}
+
+function xtermColour(n) {
+  n = Number(n);
+  if (!isFinite(n) || n < 0) return null;
+  if (n < 16) return ANSI_16[n] || null;
+  if (n < 232) {
+    const steps = [0, 95, 135, 175, 215, 255];
+    const v = n - 16;
+    return ansiRgb(steps[Math.floor(v / 36)], steps[Math.floor(v / 6) % 6], steps[v % 6]);
+  }
+  if (n < 256) {
+    const l = 8 + (n - 232) * 10;
+    return ansiRgb(l, l, l);
+  }
+  return null;
+}
+
+function applySgr(previous, params) {
+  const state = Object.assign({}, previous);
+  const codes = params === '' ? [0] : params.split(';').map(Number);
+  for (let i = 0; i < codes.length; i++) {
+    const c = codes[i];
+    if (!isFinite(c)) continue;
+    if (c === 0) {                         // reset
+      for (const k of Object.keys(state)) delete state[k];
+    } else if (c === 1) state.bold = true;
+    else if (c === 2) state.dim = true;
+    else if (c === 3) state.italic = true;
+    else if (c === 4) state.underline = true;
+    else if (c === 7) state.inverse = true;
+    else if (c === 9) state.strike = true;
+    else if (c === 22) { delete state.bold; delete state.dim; }
+    else if (c === 23) delete state.italic;
+    else if (c === 24) delete state.underline;
+    else if (c === 27) delete state.inverse;
+    else if (c === 29) delete state.strike;
+    else if (c >= 30 && c <= 37) state.fg = ANSI_16[c - 30];
+    else if (c >= 90 && c <= 97) state.fg = ANSI_16[c - 90 + 8];
+    else if (c >= 40 && c <= 47) state.bg = ANSI_16[c - 40];
+    else if (c >= 100 && c <= 107) state.bg = ANSI_16[c - 100 + 8];
+    else if (c === 39) delete state.fg;
+    else if (c === 49) delete state.bg;
+    else if (c === 38 || c === 48) {
+      const target = c === 38 ? 'fg' : 'bg';
+      if (codes[i + 1] === 5 && i + 2 < codes.length) {
+        state[target] = xtermColour(codes[i + 2]);
+        i += 2;
+      } else if (codes[i + 1] === 2 && i + 4 < codes.length) {
+        state[target] = ansiRgb(codes[i + 2], codes[i + 3], codes[i + 4]);
+        i += 4;
+      } else {
+        i += 1;
+      }
+      if (!state[target]) delete state[target];
+    }
+  }
+  return state;
+}
+
+function ansiStyle(state) {
+  const style = {};
+  let fg = state.fg || null;
+  let bg = state.bg || null;
+  if (state.inverse) {
+    const swap = fg;
+    fg = bg || '#1a1b26';
+    bg = swap || '#a9b1d6';
+  }
+  if (fg) style.color = fg;
+  if (bg) style.backgroundColor = bg;
+  if (state.bold) style.fontWeight = '700';
+  if (state.dim) style.opacity = '0.65';
+  if (state.italic) style.fontStyle = 'italic';
+  const decoration = [];
+  if (state.underline) decoration.push('underline');
+  if (state.strike) decoration.push('line-through');
+  if (decoration.length) style.textDecoration = decoration.join(' ');
+  return Object.keys(style).length ? style : null;
+}
+
+function ansiSegments(text) {
+  const segments = [];
+  let state = {};
+  let last = 0;
+  let match;
+  const push = chunk => {
+    if (!chunk) return;
+    const style = ansiStyle(state);
+    const previous = segments[segments.length - 1];
+    if (previous && JSON.stringify(previous.style) === JSON.stringify(style)) {
+      previous.text += chunk;
+      return;
+    }
+    segments.push({ text: chunk, style });
+  };
+  ANSI_RE.lastIndex = 0;
+  while ((match = ANSI_RE.exec(text))) {
+    push(text.slice(last, match.index));
+    // Only the SGR branch captures a parameter group; the others are dropped.
+    if (match[1] !== undefined) state = applySgr(state, match[1]);
+    last = ANSI_RE.lastIndex;
+  }
+  push(text.slice(last));
+  return segments;
+}
+
+function appendAnsi(el, text) {
+  for (const segment of ansiSegments(text)) {
+    if (!segment.text) continue;
+    if (!segment.style) {
+      el.appendChild(document.createTextNode(segment.text));
+      continue;
+    }
+    const span = document.createElement('span');
+    span.textContent = segment.text;
+    Object.assign(span.style, segment.style);
+    el.appendChild(span);
+  }
+}
+
+function renderStdout(text) {
+  runOutEl.textContent = '';
+  if (!text) {
+    runOutEl.classList.add('empty');
+    runOutEl.textContent = '(no output)';
+    return;
+  }
+  runOutEl.classList.remove('empty');
+  appendAnsi(runOutEl, text);
+}
+
+function renderRunResult(card, data, name, elapsed) {
+  const stdout = typeof data.stdout === 'string' ? data.stdout : '';
+  const stderr = typeof data.stderr === 'string' ? data.stderr : '';
+  const exit = (typeof data.exit_code === 'number' && isFinite(data.exit_code)) ? data.exit_code : null;
+  const timedOut = data.timed_out === true;
+  const truncated = data.truncated === true;
+  const ms = (typeof data.duration_ms === 'number' && isFinite(data.duration_ms)) ? data.duration_ms : elapsed;
+  const failed = timedOut || exit === null || exit !== 0;
+
+  if (typeof data.name === 'string' && data.name) runTitleEl.textContent = data.name;
+
+  runStdout = stdout;
+  renderStdout(stdout);
+  runCopyBtn.disabled = !stdout;
+
+  // stderr is only present when the command actually wrote something to it.
+  if (stderr) {
+    runErrWrap.hidden = false;
+    runErrEl.textContent = '';
+    appendAnsi(runErrEl, stderr);
+    runErrWrap.open = failed;
+  } else {
+    runErrWrap.hidden = true;
+    runErrWrap.open = false;
+    runErrEl.textContent = '';
+  }
+
+  const bits = ['exit ' + (exit === null ? '\u2014' : exit), formatDuration(ms)];
+  if (timedOut) bits.push('timed out');
+  if (truncated) bits.push('output truncated');
+  setRunMeta(bits.join(' \u00B7 '), failed ? 'bad' : 'ok');
+
+  // The card doubles as the run control, so its border reflects the last result.
+  setStatus(card, failed ? 'down' : 'up');
+  setRunLed(failed ? 'bad' : 'ok');
+}
+
+function renderRunFailure(message, state) {
+  resetRunOutput();
+  setRunLed('bad');
+  setRunMeta(message, state || 'bad');
+}
+
+async function runScript(card) {
+  if (!card || runInFlight) return;
+  const id = card.dataset.script || '';
+  if (!id) return;
+  const name = scriptName(card);
+
+  runInFlight = true;
+  clearRunRepeat();
+  runAgainBtn.disabled = true;
+  runCopyBtn.disabled = true;
+  runNoteEl.textContent = '';
+  // Keep the previous result visible while this run is in flight; the LED is what
+  // says a run is happening, so the output is not dimmed or blanked.
+  if (runTitleEl.textContent !== name) runTitleEl.textContent = name;
+  setRunMeta('running\u2026', '');
+  setRunLed('running');
+  card.setAttribute('aria-busy', 'true');
+
+  const started = performance.now();
+  try {
+    const resp = await fetch('/_splash/run/' + encodeURIComponent(id), {
+      method: 'POST',
+      headers: { 'X-Splash-Run': '1' },
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    let data = null;
+    let text = '';
+    try { text = await resp.text(); } catch (e) { text = ''; }
+    // A static web server answers this URL with the dashboard page itself, so a
+    // body that is not JSON is treated as "no run endpoint here".
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+
+    if (!resp.ok) {
+      if (resp.status === 403) {
+        renderRunFailure(name + ': ' + RUN_FORBIDDEN, 'bad');
+      } else if (resp.status === 404) {
+        renderRunFailure(name + ': ' + RUN_FALLBACK, 'info');
+      } else if (data && typeof data.error === 'string' && data.error) {
+        renderRunFailure('run failed (HTTP ' + resp.status + '): ' + data.error, 'bad');
+      } else {
+        renderRunFailure(name + ': ' + RUN_FALLBACK, 'info');
+      }
+    } else if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      renderRunFailure(name + ': ' + RUN_FALLBACK, 'info');
+    } else {
+      renderRunResult(card, data, name, performance.now() - started);
+    }
+  } catch (e) {
+    // Offline, blocked, or served from a different origin: live output is impossible.
+    renderRunFailure(name + ': ' + RUN_FALLBACK, 'info');
+  } finally {
+    runInFlight = false;
+    runAgainBtn.disabled = false;
+    runCopyBtn.disabled = !runStdout;
+    card.removeAttribute('aria-busy');
+    scheduleRunRepeat();
+  }
+}
+
+function legacyCopy(text) {
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function copyStdout() {
+  if (!runStdout) return;
+  let copied = false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(runStdout);
+      copied = true;
+    }
+  } catch (e) {
+    copied = false;
+  }
+  if (!copied) copied = legacyCopy(runStdout);
+  runNoteEl.textContent = copied ? 'stdout copied' : 'copy failed';
+  if (runCopyTimer) clearTimeout(runCopyTimer);
+  runCopyTimer = setTimeout(() => { runNoteEl.textContent = ''; }, 2500);
+}
+
+// One delegated listener covers cards the generator emitted and any added later.
+document.addEventListener('click', event => {
+  const target = event.target;
+  const card = target && target.closest ? target.closest('.script-card[data-script]') : null;
+  if (!card) return;
+  event.preventDefault();
+  if (runInFlight) return;
+  if (!runModal.hidden) return;
+  openRunDialog(card);
+  runScript(card);
+});
+
+runCloseBtn.addEventListener('click', closeRunDialog);
+runAgainBtn.addEventListener('click', () => { if (runTriggerCard) runScript(runTriggerCard); });
+runCopyBtn.addEventListener('click', copyStdout);
+if (runRepeatSel) {
+  runRepeatSel.addEventListener('change', () => {
+    const seconds = parseInt(runRepeatSel.value, 10) || 0;
+    runRepeatMs = seconds > 0 ? seconds * 1000 : 0;
+    clearRunRepeat();
+    scheduleRunRepeat();
+  });
+}
+
+// Backdrop click closes; clicks on the dialog itself do not.
+runModal.addEventListener('click', event => {
+  if (event.target === runModal) closeRunDialog();
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || runModal.hidden) return;
+  event.preventDefault();
+  closeRunDialog();
+});
+
+// Keep Tab inside the open dialog while it is modal.
+runModal.addEventListener('keydown', event => {
+  if (event.key !== 'Tab') return;
+  const items = Array.from(runModal.querySelectorAll(
+    'button, summary, [tabindex]:not([tabindex="-1"])'
+  )).filter(el => !el.disabled && el.offsetParent !== null);
+  if (items.length === 0) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+});
 
 document.getElementById('speedtest').addEventListener('click', runSpeedTest);
 document.getElementById('resync').addEventListener('click', resync);

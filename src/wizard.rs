@@ -28,6 +28,10 @@ pub(crate) struct SplashService {
     pub group: String,
     #[serde(default)]
     pub web_probe_url: Option<String>,
+    /// When set, this card is a declared script service: clicking it runs
+    /// `/_splash/run/<id>` instead of following a link. See `scripts.rs`.
+    #[serde(default)]
+    pub script: Option<String>,
     /// Stable identity used by `overrides.toml` curation, e.g. `port:11434` or
     /// `docker:zigbee2mqtt`. Unlike the display name this never changes.
     #[serde(default)]
@@ -77,6 +81,7 @@ impl SplashService {
             base_path: None,
             group: "Host Services".to_string(),
             web_probe_url: None,
+            script: None,
             id: None,
             source: None,
             local_only: false,
@@ -288,6 +293,31 @@ fn wrap_lines(text: &str, cols: usize) -> Vec<String> {
     out
 }
 
+/// Parse `0,2-4` into deduplicated indices, clamped to `len`.
+fn parse_indices(input: &str, len: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    if len == 0 {
+        return out;
+    }
+    for part in input.split(',') {
+        let part = part.trim();
+        if let Some((lo, hi)) = part.split_once('-') {
+            if let (Ok(lo), Ok(hi)) = (lo.trim().parse::<usize>(), hi.trim().parse::<usize>()) {
+                for idx in lo..=hi.min(len - 1) {
+                    if !out.contains(&idx) {
+                        out.push(idx);
+                    }
+                }
+            }
+        } else if let Ok(idx) = part.parse::<usize>() {
+            if idx < len && !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
 /// Draw a grid box around given lines with a title row.
 fn draw_grid(title: &str, lines: &[&str], max_lines: usize) -> String {
     // Strip ANSI codes first — wrap plain text only (escape sequences inflate width calc and cause mid-line wraps)
@@ -367,7 +397,7 @@ fn draw_grid(title: &str, lines: &[&str], max_lines: usize) -> String {
 }
 
 /// Run the interactive wizard sequence.
-pub(crate) fn run(config: &crate::config::SplashConfig) -> anyhow::Result<WizardOutput> {
+pub(crate) fn run(config: &mut crate::config::SplashConfig) -> anyhow::Result<WizardOutput> {
     let has_tty = atty::is(Stream::Stdin);
 
     // 1. Determine hostname
@@ -721,7 +751,7 @@ Return ONLY valid JSON. No markdown fences, no explanation."#;
 
 /// Build the candidate list from the host itself, then run the shared tail.
 fn finish_from_discovery(
-    config: &crate::config::SplashConfig,
+    config: &mut crate::config::SplashConfig,
     hostname: String,
     has_tty: bool,
 ) -> anyhow::Result<WizardOutput> {
@@ -766,7 +796,7 @@ fn services_from_discovery(
 /// the agent or from deterministic discovery: GUI add-ons, sub-dashboard modules,
 /// the interactive probe table, persistence and deployment.
 fn curate_and_finish(
-    config: &crate::config::SplashConfig,
+    config: &mut crate::config::SplashConfig,
     hostname: String,
     has_tty: bool,
     base_url: String,
@@ -775,11 +805,15 @@ fn curate_and_finish(
     let user_input_dir = config.get_output_dir("./server-splash");
     let machine = crate::discover::collect_machine();
     // 6. Gather and display known GUI pairings
+    // Deliberately not `services.toml`: that name is the declared shell services file
+    // (`src/scripts.rs`), whose `[[service]]` schema is unrelated to this legacy
+    // GUI-pair list. An explicit `gui_pairs_file` still wins, so old configs keep
+    // pointing at wherever they already are.
     let gui_file = config.gui_pairs_file.as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             dirs::config_dir().unwrap_or_default()
-                .join("server-splash/services.toml")
+                .join("server-splash/gui-pairs.toml")
         });
     let gui_addons: Vec<GuiAddon> = load_gui_pairs(&gui_file);
 
@@ -881,6 +915,57 @@ fn curate_and_finish(
             }
         }
     }
+
+    // 5c. Optional built-in script services from the catalog.
+    let catalog = crate::builtin_scripts::all();
+    let mut selected_script_ids: Vec<String> = config.selected_builtin_scripts();
+    if has_tty && !catalog.is_empty() {
+        let current: Vec<String> = crate::builtin_scripts::expand(&selected_script_ids)
+            .iter()
+            .map(|b| b.id.to_string())
+            .collect();
+        let default_indices = current
+            .iter()
+            .filter_map(|id| catalog.iter().position(|b| b.id == id))
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let mut script_lines: Vec<String> = catalog
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                format!(
+                    "[{}] {} {} — {}",
+                    cyan(&format!("{i}")),
+                    green(b.icon),
+                    yellow(b.name),
+                    b.desc
+                )
+            })
+            .collect();
+        script_lines.push(String::new());
+        script_lines.push("  use comma-separated indices like 0,2-4".to_string());
+        script_lines.push("  type 'none' to add no scripts".to_string());
+        script_lines.push("  press Enter to keep the current selection".to_string());
+        eprintln!("{}", box_menu("Add built-in scripts (optional)", &script_lines));
+
+        let picked: String = Input::new()
+            .with_prompt("Select built-in script indices")
+            .default(default_indices)
+            .interact_text()
+            .unwrap_or_default();
+
+        if picked.trim().eq_ignore_ascii_case("none") {
+            selected_script_ids.clear();
+        } else if !picked.trim().is_empty() {
+            selected_script_ids = parse_indices(&picked, catalog.len())
+                .into_iter()
+                .filter_map(|i| catalog.get(i).map(|b| b.id.to_string()))
+                .collect();
+        }
+    }
+    config.scripts = Some(selected_script_ids);
 
     // Merge GUI addon services into the final selection
     selected.extend(gui_selection);
@@ -1728,6 +1813,7 @@ fn parse_services_from_arr(arr: &[serde_json::Value]) -> anyhow::Result<Vec<Spla
             web_probe_url: json_str_any(
                 get("web_probe_url").or_else(|| get("web-probe-url")),
             ),
+            script: None,
             id: json_str_any(get("id")),
             source: json_str_any(get("source")).or_else(|| Some("agent".to_string())),
             local_only: v.get("local_only").and_then(|x| x.as_bool()).unwrap_or(false),
@@ -1803,5 +1889,20 @@ fn create_gui_service(addon: &GuiAddon, hostname: &str) -> SplashService {
         id: Some(format!("port:{}", addon.src_port)),
         source: Some("config".to_string()),
         ..SplashService::blank()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_index_lists_and_ranges() {
+        assert_eq!(parse_indices("0,2-4", 6), vec![0, 2, 3, 4]);
+        assert_eq!(parse_indices("5,1", 3), vec![1], "out-of-range indices are dropped");
+        assert_eq!(parse_indices("2-9", 4), vec![2, 3], "ranges are clamped");
+        assert_eq!(parse_indices("none", 3), Vec::<usize>::new());
+        assert_eq!(parse_indices("", 3), Vec::<usize>::new());
+        assert_eq!(parse_indices("x", 3), Vec::<usize>::new());
     }
 }

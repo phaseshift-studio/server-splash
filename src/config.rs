@@ -45,6 +45,14 @@ pub(crate) struct SplashConfig {
     /// to `peers.toml` next to this config file.
     #[serde(default)]
     pub peers_file: Option<String>,
+    /// Declared shell services. Each `[[service]]` becomes a tile whose click runs the
+    /// command and shows its output. Defaults to `services.toml` next to this file.
+    #[serde(default)]
+    pub services_file: Option<String>,
+    /// Built-in script services to show, by catalog id (e.g. `disk-usage`). `all`
+    /// selects the whole catalog; a `services.toml` entry wins if it reuses the id.
+    #[serde(default)]
+    pub scripts: Option<Vec<String>>,
     /// Find and announce dashboards on the local network over mDNS. On by default:
     /// a dashboard whose whole point is "click around the LAN" that must be listed by
     /// hand first is a worse default. Announces only the hostname, title and version.
@@ -153,6 +161,8 @@ impl Default for SplashConfig {
             gui_pairs_file: None,
             overrides_file: None,
             peers_file: None,
+            services_file: None,
+            scripts: None,
             lan: None,
             lan_announce: None,
             lan_listen_secs: None,
@@ -308,6 +318,20 @@ impl SplashConfig {
             .unwrap_or_else(|| config_dir().join("peers.toml"))
     }
 
+    /// Where the declared script services live.
+    ///
+    /// A separate file for the same reason as `peers.toml`: the wizard rewrites
+    /// `splash-config.toml`, and declared commands must not be collateral damage of
+    /// changing the refresh interval.
+    pub(crate) fn get_services_path(&self) -> PathBuf {
+        self.services_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_dir().join("services.toml"))
+    }
+
     pub(crate) fn include_loopback(&self) -> bool {
         self.include_loopback.unwrap_or(false)
     }
@@ -369,6 +393,19 @@ impl SplashConfig {
 
     pub(crate) fn selected_modules(&self) -> Vec<String> {
         self.modules.clone().unwrap_or_default()
+    }
+
+    /// Built-in script catalog ids selected for this dashboard.
+    ///
+    /// `none` is accepted as an explicit "no scripts" spelling, so it is filtered here
+    /// rather than becoming an unknown-id warning.
+    pub(crate) fn selected_builtin_scripts(&self) -> Vec<String> {
+        self.scripts
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.eq_ignore_ascii_case("none"))
+            .collect()
     }
 
     pub(crate) fn agent_enabled(&self) -> bool {
@@ -453,8 +490,8 @@ impl SplashConfig {
         set!(glances_api_base, "SPLASH_GLANCES");
         set!(overrides_file, "SPLASH_OVERRIDES");
         set!(peers_file, "SPLASH_PEERS");
+        set!(services_file, "SPLASH_SERVICES");
         set!(backup_dir, "SPLASH_BACKUP_DIR");
-
         // `agent_url` is a plain String rather than an Option, so it is not a `set!`.
         if let Some(v) = env_str(get, "SPLASH_AGENT_URL") { self.agent_url = v; }
 
@@ -485,6 +522,16 @@ impl SplashConfig {
                 .collect();
             if !modules.is_empty() { self.modules = Some(modules); }
         }
+        // An explicit value (including "none") replaces the configured selection;
+        // unlike the older list settings, an empty result is meaningful here.
+        if let Some(v) = env_str(get, "SPLASH_SCRIPTS") {
+            self.scripts = Some(
+                v.split([',', ' ', ';'])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            );
+        }
     }
 }
 
@@ -506,11 +553,17 @@ mod tests {
         assert!(c.inline_icons(), "a self-contained page is the safer default");
         assert_eq!(SplashConfig { speedtest_bytes: Some(0), ..SplashConfig::default() }.speedtest_bytes(), 0);
         assert!(c.backup_dir().is_some(), "backups are on by default");
+        assert!(c.selected_builtin_scripts().is_empty(), "built-in scripts are opt-in");
         assert!(!c.backup_dir().unwrap().starts_with("/var/www"), "backups must not land in a web root");
         assert!(
             c.get_peers_path().ends_with("server-splash/peers.toml"),
             "the peer list sits next to the config file: {:?}",
             c.get_peers_path()
+        );
+        assert!(
+            c.get_services_path().ends_with("server-splash/services.toml"),
+            "declared services sit next to the config file: {:?}",
+            c.get_services_path()
         );
     }
 
@@ -537,6 +590,8 @@ mod tests {
             ("SPLASH_TITLE", "Home Server"),
             ("SPLASH_MODULES", "Ollama Dashboard, Another"),
             ("SPLASH_PEERS", "/srv/peers.toml"),
+            ("SPLASH_SERVICES", "/srv/services.toml"),
+            ("SPLASH_SCRIPTS", "disk-usage, memory"),
         ];
         let mut cfg = SplashConfig::default();
         cfg.apply_env_from(&env_from(&vars));
@@ -554,6 +609,11 @@ mod tests {
         assert_eq!(cfg.get_title("ignored"), "Home Server");
         assert_eq!(cfg.selected_modules(), vec!["Ollama Dashboard", "Another"]);
         assert_eq!(cfg.get_peers_path(), PathBuf::from("/srv/peers.toml"));
+        assert_eq!(cfg.get_services_path(), PathBuf::from("/srv/services.toml"));
+        assert_eq!(
+            cfg.selected_builtin_scripts(),
+            vec!["disk-usage".to_string(), "memory".to_string()]
+        );
     }
 
     #[test]

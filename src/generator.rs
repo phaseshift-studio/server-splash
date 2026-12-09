@@ -157,16 +157,20 @@ fn esc_attr(s: &str) -> String {
 fn group_rank(name: &str) -> (u8, String) {
     match name {
         "Host Services" => (0, String::new()),
-        "Remote & Guest VMs" => (1, String::new()),
-        "Monitoring" => (2, String::new()),
-        "Development" => (3, String::new()),
-        other => (4, other.to_lowercase()),
+        // Declared commands are deliberate choices, so they sit above most discovered
+        // services while staying out of the way of the host's own first section.
+        "Scripts" => (1, String::new()),
+        "Remote & Guest VMs" => (2, String::new()),
+        "Monitoring" => (3, String::new()),
+        "Development" => (4, String::new()),
+        other => (5, other.to_lowercase()),
     }
 }
 
 fn group_icon(name: &str) -> &'static str {
     match name {
         "Host Services" => "&#x2699;&#xFE0F;",
+        "Scripts" => "&#x1F4DC;",
         "Remote & Guest VMs" => "&#x1F3E1;&#xFE0F;",
         "Monitoring" => "&#x1F4C8;",
         "Development" => "&#x1F6E0;&#xFE0F;",
@@ -218,6 +222,11 @@ fn render_chip(svc: &SplashService) -> String {
 }
 
 fn render_card(svc: &SplashService, hostname: &str, inline_icons: bool) -> String {
+    // A declared script has no URL and no probe: it is a button that runs a command.
+    if let Some(id) = svc.script.as_deref() {
+        return render_script_card(svc, id, inline_icons);
+    }
+
     let href = card_href(svc, hostname);
     let probe = svc
         .web_probe_url
@@ -249,6 +258,19 @@ fn render_card(svc: &SplashService, hostname: &str, inline_icons: bool) -> Strin
     }
     out.push_str(&format!(" data-service=\"{}\">\n", esc_attr(&svc.name)));
     out.push_str("  <span class=\"status-icon\" aria-hidden=\"true\">&#x25CF;</span>\n");
+    out.push_str(&render_icon(svc, inline_icons));
+    out.push_str(&format!(
+        "  <div class=\"info\"><span class=\"name\">{}</span><br><span class=\"desc\">{}</span></div>\n",
+        esc_attr(&svc.name),
+        esc_attr(&svc.desc)
+    ));
+    out.push_str(&format!("  {}\n", render_chip(svc)));
+    out.push_str(&format!("</{tag}>\n"));
+    out
+}
+
+/// The icon slot, shared by service, script and peer-style cards.
+fn render_icon(svc: &SplashService, inline_icons: bool) -> String {
     if is_image_icon(&svc.icon) {
         let src = esc_attr(&icon_src(&svc.icon, svc.icon_data.as_deref(), inline_icons));
         // When embedding we already chose the 2x bytes, so a srcset would be a
@@ -263,20 +285,30 @@ fn render_card(svc: &SplashService, hostname: &str, inline_icons: bool) -> Strin
                 .map(|retina| format!(" srcset=\"{retina} 2x\""))
                 .unwrap_or_default()
         };
-        out.push_str(&format!(
-            "  <span class=\"icon\"><img class=\"icon-img\" src=\"{src}\"{srcset} alt=\"\"></span>\n"
-        ));
+        format!("  <span class=\"icon\"><img class=\"icon-img\" src=\"{src}\"{srcset} alt=\"\"></span>\n")
     } else {
-        out.push_str(&format!("  <span class=\"icon\">{}</span>\n", esc_attr(&svc.icon)));
+        format!("  <span class=\"icon\">{}</span>\n", esc_attr(&svc.icon))
     }
-    out.push_str(&format!(
-        "  <div class=\"info\"><span class=\"name\">{}</span><br><span class=\"desc\">{}</span></div>\n",
-        esc_attr(&svc.name),
-        esc_attr(&svc.desc)
-    ));
-    out.push_str(&format!("  {}\n", render_chip(svc)));
-    out.push_str(&format!("</{tag}>\n"));
-    out
+}
+
+/// A declared command: clickable, but a button rather than a link.
+///
+/// No `data-probe` — there is no port to probe — and no `.status-icon`: a command has
+/// no "up" state. The run glyph and the `script:` chip are what mark it as executable.
+fn render_script_card(svc: &SplashService, id: &str, inline_icons: bool) -> String {
+    let name = esc_attr(&svc.name);
+    format!(
+        "<button type=\"button\" class=\"card script-card status-unknown\" data-script=\"{id}\" data-script-name=\"{name}\" title=\"Run {name}\">\n\
+         <span class=\"run-glyph\" aria-hidden=\"true\">&#x25B8;</span>\n\
+         {icon}\
+         <div class=\"info\"><span class=\"name\">{name}</span><br><span class=\"desc\">{desc}</span></div>\n\
+         <div class=\"link-wrap\"><span class=\"protocol\">script:</span><span class=\"link\">run &#x25B8;</span></div>\n\
+         </button>\n",
+        id = esc_attr(id),
+        name = name,
+        desc = esc_attr(&svc.desc),
+        icon = render_icon(svc, inline_icons),
+    )
 }
 
 /// Render every group, in rank order, with services sorted by port for stable diffs.
@@ -792,6 +824,7 @@ fn write_dashboard_json(output: &WizardOutput, title: &str, subtitle: &str, gene
                 "local_only": s.local_only,
                 "source": s.source,
                 "web_probe_url": s.web_probe_url,
+                "script": s.script,
                 "alive_at_generation": s.alive,
             })
         })
@@ -978,6 +1011,46 @@ mod tests {
         let mut down = svc("Ghost", Some("9999"), "Host Services");
         down.alive = false;
         assert!(render_card(&down, "h", true).contains("card status-down"));
+    }
+
+    #[test]
+    fn declared_scripts_render_as_run_buttons() {
+        let mut script = svc("Disk health", None, "Scripts");
+        script.script = Some("disk-health".to_string());
+        script.desc = "SMART summary".to_string();
+        let html = render_card(&script, "ginger.local", true);
+
+        assert!(html.starts_with("<button"), "a script must not be a link: {html}");
+        assert!(html.contains(r#"data-script="disk-health""#), "{html}");
+        assert!(html.contains("script-card"), "{html}");
+        assert!(!html.contains("href="), "there is no URL to follow: {html}");
+        assert!(!html.contains("data-probe"), "there is no port to probe: {html}");
+        assert!(
+            !html.contains("data-service"),
+            "resync harvests ports from data-service; a script has none: {html}"
+        );
+    }
+
+    #[test]
+    fn the_template_ships_the_script_modal() {
+        let template = include_str!("template.html");
+        assert!(template.contains("id=\"run-modal\""), "the run dialog must be present");
+        assert!(template.contains("data-script"), "the dialog must bind to script cards");
+        assert!(template.contains("_splash/run/"), "it posts to the run endpoint");
+        assert!(template.contains("id=\"run-repeat\""), "it has a session-only repeat selector");
+        for interval in ["5", "15", "30", "45", "60", "120", "300", "1800"] {
+            assert!(
+                template.contains(&format!("value=\"{interval}\"")),
+                "the repeat selector must offer {interval}"
+            );
+        }
+        assert!(template.contains("renderStdout"), "ANSI output is rendered, not escaped as text");
+        assert!(template.contains("id=\"run-led\""), "a run-state LED must be present");
+        assert!(!template.contains("stale"), "the output must not be dimmed while a run is in flight");
+        assert!(
+            template.contains("repeat(5, minmax(0, 1fr))"),
+            "wide pages should fit five compact cards per row"
+        );
     }
 
     #[test]

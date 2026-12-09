@@ -1,0 +1,41 @@
+# Runnable example for server-splash declared services.
+#
+#   splash --serve --services examples/services.toml
+#
+# or copy it to ~/.config/server-splash/services.toml (the default path) and
+# just run `splash --serve`.
+#
+# Every command here is read-only and present on a stock Linux box, so it works
+# without installing anything. The coloured headings show that ANSI output
+# reaches the modal.
+#
+# SECURITY: the dashboard is unauthenticated. Anyone who can reach it can run
+# every command declared here, with the dashboard's own privileges. Only
+# declare read-only, diagnostic commands.
+
+[[service]]
+id = "disk-usage"
+name = "Disk usage"
+desc = "Filesystem capacity in human units"
+icon = "💾"
+group = "System"
+command = 'printf "\033[1;36mDisk usage\033[0m\n"; df -h'
+timeout_secs = 10
+
+[[service]]
+id = "memory"
+name = "Memory"
+desc = "RAM and swap in human units"
+icon = "🧠"
+group = "System"
+command = 'printf "\033[1;35mMemory\033[0m\n"; free -h'
+timeout_secs = 10
+
+[[service]]
+id = "kernel"
+name = "Kernel"
+desc = "Kernel release and architecture"
+icon = "🐧"
+group = "System"
+command = 'printf "\033[1;33mKernel\033[0m\n"; uname -a'
+timeout_secs = 10

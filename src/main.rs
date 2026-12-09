@@ -12,6 +12,8 @@ mod lan;
 mod federation;
 mod cache;
 mod live;
+mod scripts;
+mod builtin_scripts;
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +30,7 @@ USAGE:
     splash --auto [OPTIONS]       regenerate non-interactively, e.g. from a timer
     splash --serve [OPTIONS]      keep running: regenerate on a schedule and serve it
     splash --scaffold [OPTIONS]   write a starter overrides.toml from live discovery
+    splash --scaffold-services    write a starter services.toml (declared shell services)
 
 OPTIONS:
     -a, --auto                 Non-interactive: discover, resolve, generate, exit
@@ -37,7 +40,8 @@ OPTIONS:
         --healthcheck          Exit 0 if the served page answers, else 1
         --scaffold             Write curation rules for everything discovered, then exit
         --scaffold-peers       Write a starter peers.toml (other splash machines), then exit
-        --force                Allow --scaffold/-peers to overwrite an existing file
+        --scaffold-services    Write a starter services.toml (declared shell services), then exit
+        --force                Allow --scaffold/-peers/-services to overwrite an existing file
         --hostname <NAME>      Hostname used in links and the page heading
         --host-suffix <SUF>    Appended to a bare hostname   [default: .local]
         --title <TEXT>         Page heading and <title>
@@ -49,6 +53,9 @@ OPTIONS:
         --no-backup            Do not keep copies of overwritten files
         --overrides <FILE>     Curation rules file            [default: <config>/overrides.toml]
         --peers <FILE>         Other splash machines to link  [default: <config>/peers.toml]
+        --services <FILE>      Declared shell services        [default: <config>/services.toml]
+        --scripts <LIST>       Built-in scripts to add, comma-separated (\"all\" too)
+        --list-scripts         List the built-in scripts and exit
         --no-lan               Do not discover/announce dashboards over mDNS
         --no-announce          Discover peers, but do not announce this dashboard
         --no-federation        Do not learn peers from the peers already configured
@@ -73,6 +80,7 @@ struct Cli {
     auto: bool,
     scaffold: bool,
     scaffold_peers: bool,
+    scaffold_services: bool,
     force: bool,
     help: bool,
     version: bool,
@@ -100,6 +108,9 @@ struct Cli {
     deploy: Option<String>,
     overrides: Option<String>,
     peers: Option<String>,
+    services: Option<String>,
+    scripts: Option<Vec<String>>,
+    list_scripts: bool,
     glances: Option<String>,
     config: Option<String>,
     exclude_ports: Vec<u16>,
@@ -117,6 +128,7 @@ impl Cli {
                 "-a" | "--auto" => cli.auto = true,
                 "--scaffold" => cli.scaffold = true,
                 "--scaffold-peers" => cli.scaffold_peers = true,
+                "--scaffold-services" => cli.scaffold_services = true,
                 "--force" => cli.force = true,
                 "-h" | "--help" => cli.help = true,
                 "-V" | "--version" => cli.version = true,
@@ -153,6 +165,17 @@ impl Cli {
                 "--deploy" => cli.deploy = Some(value_for("--deploy")?),
                 "--overrides" => cli.overrides = Some(value_for("--overrides")?),
                 "--peers" => cli.peers = Some(value_for("--peers")?),
+                "--services" => cli.services = Some(value_for("--services")?),
+                "--list-scripts" => cli.list_scripts = true,
+                "--scripts" => {
+                    let raw = value_for("--scripts")?;
+                    cli.scripts = Some(
+                        raw.split([',', ' ', ';'])
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                    );
+                }
                 "--glances" => cli.glances = Some(value_for("--glances")?),
                 "--config" => cli.config = Some(value_for("--config")?),
                 "--exclude-port" => {
@@ -179,6 +202,8 @@ impl Cli {
         if let Some(v) = &self.deploy { cfg.deploy_path = Some(v.clone()); }
         if let Some(v) = &self.overrides { cfg.overrides_file = Some(v.clone()); }
         if let Some(v) = &self.peers { cfg.peers_file = Some(v.clone()); }
+        if let Some(v) = &self.services { cfg.services_file = Some(v.clone()); }
+        if let Some(v) = &self.scripts { cfg.scripts = Some(v.clone()); }
         if let Some(v) = &self.glances { cfg.glances_api_base = Some(v.clone()); }
         if self.no_agent { cfg.no_agent = Some(true); }
         if self.no_probe_http { cfg.probe_http = Some(false); }
@@ -223,6 +248,10 @@ fn main() {
         println!("server-splash {} (build {})", env!("CARGO_PKG_VERSION"), build_stamp());
         return;
     }
+    if cli.list_scripts {
+        print_builtin_scripts();
+        return;
+    }
 
     // Answered before the banner: a health probe runs every few seconds and should
     // produce no output at all.
@@ -246,7 +275,7 @@ fn main() {
     };
     cfg.apply_env();
     // Precedence is CLI > environment > config file > defaults.
-    let cfg = cli.apply(cfg);
+    let mut cfg = cli.apply(cfg);
 
     let result: Result<(), String> = if let Some(port) = cfg.serve_port() {
         run_serve(&cfg, port)
@@ -254,6 +283,8 @@ fn main() {
         run_scaffold(&cfg, cli.force)
     } else if cli.scaffold_peers {
         run_scaffold_peers(&cfg, cli.force)
+    } else if cli.scaffold_services {
+        run_scaffold_services(&cfg, cli.force)
     } else if cli.auto {
         let lan = listen_once(&cfg);
         run_auto(&cfg, PeerContext { lan: lan.as_ref(), federated: true })
@@ -266,8 +297,12 @@ fn main() {
         run_auto(&cfg, PeerContext { lan: lan.as_ref(), federated: true })
             .and_then(|out| generate_and_deploy(&cfg, out))
     } else {
-        wizard::run(&cfg)
+        wizard::run(&mut cfg)
             .map_err(|e| e.to_string())
+            .map(|mut out| {
+                attach_declared_scripts(&cfg, &mut out);
+                out
+            })
             .and_then(|out| generate_and_deploy(&cfg, out))
     };
 
@@ -275,6 +310,19 @@ fn main() {
         eprintln!("\n\x1b[1;31merror:\x1b[0m {e}");
         std::process::exit(1);
     }
+}
+
+/// Console listing for `--list-scripts`.
+fn print_builtin_scripts() {
+    println!("Built-in script services\n");
+    println!("  {:<20} {:<10} what it shows", "id", "group");
+    for entry in builtin_scripts::all() {
+        println!("  {:<20} {:<10} {}", entry.id, entry.group, entry.desc);
+    }
+    println!(
+        "\nSelect with --scripts id[,id...] (or \"all\"), or scripts = [\"{}\", …] in splash-config.toml.",
+        builtin_scripts::all()[0].id
+    );
 }
 
 /// When this binary was compiled, from `build.rs`. Used by `--version`, by
@@ -443,7 +491,7 @@ fn run_auto(cfg: &SplashConfig, peers_ctx: PeerContext<'_>) -> Result<WizardOutp
         );
     }
 
-    Ok(WizardOutput {
+    let mut out = WizardOutput {
         output_dir: PathBuf::from(cfg.get_output_dir("./server-splash")),
         output_file: cfg.get_output_file(),
         title,
@@ -465,7 +513,70 @@ fn run_auto(cfg: &SplashConfig, peers_ctx: PeerContext<'_>) -> Result<WizardOutp
         peers,
         publish_peers: cfg.publish_peers(),
         cache: cache_entries,
-    })
+    };
+    attach_declared_scripts(cfg, &mut out);
+    Ok(out)
+}
+
+/// Add the commands declared in `services.toml` to the page.
+///
+/// They are not discoverable — there is no socket to find — so the file is the opt-in.
+/// Kept out of the wizard's selection deliberately: a user ticking services on and off
+/// should not be able to silently remove a tile the deployment config declares.
+fn attach_declared_scripts(cfg: &SplashConfig, out: &mut WizardOutput) {
+    let path = cfg.get_services_path();
+    let selection = cfg.selected_builtin_scripts();
+    for id in builtin_scripts::unknown(&selection) {
+        eprintln!(
+            "  \x1b[33mwarning\x1b[0m: unknown built-in script {id:?}; run `splash --list-scripts`"
+        );
+    }
+    if !path.exists() && cfg.services_file.is_some() {
+        eprintln!(
+            "  \x1b[33mnote\x1b[0m: declared services file {} does not exist",
+            path.display()
+        );
+    }
+
+    // The file is authoritative: a `services.toml` entry with a built-in id
+    // deliberately overrides that built-in.
+    let mut declared = scripts::load_enabled(&path);
+    let file_count = declared.len();
+    let mut seen: std::collections::HashSet<String> =
+        declared.iter().map(|s| s.id.clone()).collect();
+    let mut builtin_count = 0;
+    for service in builtin_scripts::resolve(&selection) {
+        if seen.insert(service.id.clone()) {
+            declared.push(service);
+            builtin_count += 1;
+        }
+    }
+
+    if file_count > 0 {
+        eprintln!(
+            "  declared \x1b[1;32m{file_count}\x1b[0m script service(s) from {}",
+            path.display()
+        );
+    }
+    if builtin_count > 0 {
+        eprintln!("  added \x1b[1;32m{builtin_count}\x1b[0m built-in script service(s)");
+    }
+    if declared.is_empty() {
+        return;
+    }
+
+    // A wizard run may already have added some (it persists the same selection),
+    // so never draw the same card twice.
+    let mut existing: std::collections::HashSet<String> = out
+        .selected_services
+        .iter()
+        .filter_map(|s| s.script.clone())
+        .collect();
+    for service in declared {
+        if existing.insert(service.id.clone()) {
+            out.selected_services.push(service.to_splash_service());
+        }
+    }
 }
 
 /// Where the page should fetch GPU stats from.
@@ -646,6 +757,7 @@ fn apply_suggestions(text: &str, services: &mut [SplashService]) -> usize {
 /// has to own the page, and there is no web root or file-permission dance.
 fn run_serve(cfg: &SplashConfig, port: u16) -> Result<(), String> {
     let out_dir = PathBuf::from(cfg.get_output_dir("./server-splash"));
+    let scripts_path = cfg.get_services_path();
 
     // The first pass never calls the LLM. Serving must not wait on a model: this makes
     // the page available in about a second, and means a slow, hanging or entirely
@@ -708,7 +820,13 @@ fn run_serve(cfg: &SplashConfig, port: u16) -> Result<(), String> {
         out_dir.display(),
         if interval > 0 { format!(" (refreshing every {interval}s)") } else { String::new() }
     );
-    server::serve(&out_dir, port, Some(live))
+    server::serve(
+        &out_dir,
+        port,
+        Some(live),
+        scripts_path,
+        cfg.selected_builtin_scripts(),
+    )
 }
 
 /// One regeneration, with failures reported rather than fatal.
@@ -809,6 +927,31 @@ fn run_scaffold_peers(cfg: &SplashConfig, force: bool) -> Result<(), String> {
 
     println!("\nWrote a starter peer list to {}", path.display());
     println!("Uncomment a [[peer]] block, set name and url, then re-run `splash --auto`.");
+    Ok(())
+}
+
+/// Write a documented starter file for declared shell services.
+///
+/// Unlike `--scaffold`, there is nothing to derive from discovery: a declared service
+/// is a command you chose to expose, not a socket that was found. So this writes an
+/// empty, fully commented example rather than guessing at commands to run.
+fn run_scaffold_services(cfg: &SplashConfig, force: bool) -> Result<(), String> {
+    let path = cfg.get_services_path();
+    if path.exists() && !force {
+        return Err(format!(
+            "{} already exists — re-run with --force to overwrite it",
+            path.display()
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(&path, scripts::scaffold())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+
+    println!("\nWrote a starter declared-services file to {}", path.display());
+    println!("Uncomment the [[service]] example, set a command, then re-run `splash --serve`.");
     Ok(())
 }
 
@@ -1045,6 +1188,82 @@ mod tests {
         assert!(cli.auto);
         assert_eq!(cli.deploy.as_deref(), Some("/var/www/html"));
         assert_eq!(cli.output_file.as_deref(), Some("index.html"));
+    }
+
+    #[test]
+    fn parses_declared_services_options() {
+        let cli = parse(&["--serve", "--services", "/etc/splash/services.toml"]).unwrap();
+        assert_eq!(cli.services.as_deref(), Some("/etc/splash/services.toml"));
+        let cfg = cli.apply(SplashConfig::default());
+        assert_eq!(cfg.get_services_path(), PathBuf::from("/etc/splash/services.toml"));
+
+        let scaffold = parse(&["--scaffold-services"]).unwrap();
+        assert!(scaffold.scaffold_services);
+    }
+
+    #[test]
+    fn declared_scripts_join_the_page() {
+        let dir = std::env::temp_dir().join("splash-attach-scripts-test");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = dir.join("services.toml");
+        std::fs::write(
+            &services,
+            "[[service]]\nname = \"Disk health\"\ncommand = \"true\"\n",
+        )
+        .unwrap();
+
+        let cfg = SplashConfig {
+            services_file: Some(services.to_string_lossy().into_owned()),
+            scripts: Some(vec!["memory".to_string()]),
+            ..SplashConfig::default()
+        };
+        let mut out = WizardOutput {
+            output_dir: std::env::temp_dir(),
+            output_file: "index.html".to_string(),
+            hostname: "test.local".to_string(),
+            title: "test.local".to_string(),
+            subtitle: String::new(),
+            ip_display: "127.0.0.1".to_string(),
+            selected_services: Vec::new(),
+            _probe_results: Vec::new(),
+            selected_modules: Vec::new(),
+            glances_api_base: None,
+            deploy_path: None,
+            extra_cards: Vec::new(),
+            gpus: Vec::new(),
+            system: crate::discover::SystemStats::default(),
+            sys_chips: Vec::new(),
+            speedtest_bytes: 0,
+            overrides_path: PathBuf::from("/nonexistent/overrides.toml"),
+            inline_icons: true,
+            peers: Vec::new(),
+            publish_peers: false,
+            cache: Vec::new(),
+        };
+
+        attach_declared_scripts(&cfg, &mut out);
+        assert_eq!(out.selected_services.len(), 2);
+        assert_eq!(out.selected_services[0].script.as_deref(), Some("disk-health"));
+        assert_eq!(out.selected_services[1].script.as_deref(), Some("memory"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parses_builtin_script_selection() {
+        let cli = parse(&["--serve", "--scripts", "disk-usage, memory"]).unwrap();
+        let cfg = cli.apply(SplashConfig::default());
+        assert_eq!(
+            cfg.selected_builtin_scripts(),
+            vec!["disk-usage".to_string(), "memory".to_string()]
+        );
+
+        let none = parse(&["--scripts", "none"]).unwrap();
+        assert!(none
+            .apply(SplashConfig::default())
+            .selected_builtin_scripts()
+            .is_empty());
     }
 
     #[test]

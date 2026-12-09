@@ -79,3 +79,21 @@ services:
     # command: ["--auto", "--deploy", "/var/www/html"]
     #
     # ...and set SPLASH_PORT: "0" so the built-in server stays off.
+
+    # --- Declared script services --------------------------------------------
+    # Optional: a services.toml of shell commands, each shown as a tile that runs
+    # it. Merge these into the `environment:` and `volumes:` keys above rather
+    # than replacing them.
+    #
+    # The dashboard has no authentication: anyone who can reach it can run every
+    # command in this file. Declare read-only/diagnostic scripts only, keep the
+    # file and the scripts root-owned and read-only, and do not enable this on a
+    # public host.
+    #
+    # environment:
+    #   SPLASH_SERVICES: "/etc/server-splash/services.toml"
+    #   # Or skip the file and select from the built-in catalog:
+    #   SPLASH_SCRIPTS: "disk-usage,memory,kernel"
+    # volumes:
+    #   - ./services.toml:/etc/server-splash/services.toml:ro
+    #   - ./scripts:/opt/splash-scripts:ro
