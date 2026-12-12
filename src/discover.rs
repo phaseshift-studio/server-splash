@@ -364,6 +364,10 @@ pub(crate) struct HttpInfo {
     pub title: Option<String>,
     /// The service's own icon, if it publishes one we could read.
     pub icon: Option<FetchedIcon>,
+    /// The port answered Ollama's `/api/version` handshake. This — not the name — is
+    /// what entitles a card to the model panel: a web UI can call itself "Ollama" and
+    /// still have no models to report.
+    pub ollama: bool,
 }
 
 /// One service-bearing endpoint found on the host.
@@ -731,11 +735,33 @@ pub(crate) fn probe_http(port: u16, timeout: Duration) -> Option<HttpInfo> {
         // Read only the head of the body — enough for <title>, cheap for big pages.
         let body = resp.text().unwrap_or_default();
         let title = extract_title(&body);
+        // A page that mentions Ollama earns one more request. The model panel is the
+        // only part of the card that acts *on* the service, so it is granted on proof,
+        // not on a name that a web UI can also wear.
+        let mentions_ollama = body.contains("Ollama") || body.contains("ollama");
+        let ollama = mentions_ollama && probe_ollama(&client, scheme, port);
         let base = format!("{scheme}://127.0.0.1:{port}");
         let icon = fetch_icon(&client, &body, &base, timeout);
-        return Some(HttpInfo { scheme: scheme.to_string(), status, server, title, icon });
+        return Some(HttpInfo { scheme: scheme.to_string(), status, server, title, icon, ollama });
     }
     None
+}
+
+/// Does this port answer Ollama's `/api/version` handshake?
+///
+/// The documented answer is `{"version":"0.5.1"}`. A web UI that merely *talks about*
+/// Ollama answers 404 (or HTML) here, and its card must not grow a model picker that
+/// could only ever read "cannot read ollama".
+pub(crate) fn probe_ollama(client: &reqwest::blocking::Client, scheme: &str, port: u16) -> bool {
+    let Ok(resp) = client.get(format!("{scheme}://127.0.0.1:{port}/api/version")).send() else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(body) = resp.text() else { return false };
+    // Trust the payload, not the content type: a proxy or an error page can wear both.
+    body.trim_start().starts_with('{') && body.contains("\"version\"")
 }
 
 /// Pull the first `<title>` out of an HTML document.

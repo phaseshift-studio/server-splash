@@ -225,6 +225,19 @@ they stay neutral rather than being reported as down.
 - **GPU cards** — from `nvidia-smi` at generation time, refreshed from the Glances API
   every 3 seconds when one is configured. The URL is fetched by the *browser*, so
   `localhost` there means the viewer's machine; the tool warns when it sees one.
+- **Ollama card** — the one card that shows state instead of only linking to it. It is
+  rendered as a `<div>` with the link in an inner `.card-top`, because a `<select>` inside
+  an `<a>` is invalid and every click on it would navigate. The panel reads `/api/ps`,
+  `/api/tags` and — once per model — `/api/show` from the browser; choosing a model is an
+  empty-prompt `/api/generate`, which is Ollama's documented "load this model" call.
+  `data-probe` deliberately stays on the *outer* card: `setStatus` puts the status classes
+  on whichever element carries it, and the icon's colour is keyed off `.card.status-*`.
+  The panel is only granted where the HTTP probe's `/api/version` handshake succeeded
+  (`HttpInfo::ollama` → `SplashService::ollama_api` → `is_ollama`); a name is not proof —
+  ginger's `:8082` is a web UI titled "Ollama" and its card must stay plain. The canonical
+  port is trusted without a handshake so `--no-probe-http` still gets a panel there. A
+  loopback-bound Ollama reports `127.0.0.1` only — see the README for why the page refuses
+  to fall back to it from another machine.
 - **Speed test** — downloads a generated `speedtest.bin` three times and keeps the best.
   The body is fully consumed before stopping the clock, because `fetch` resolves on
   headers and timing that measures latency, not throughput. The payload is

@@ -46,6 +46,10 @@ pub(crate) struct SplashService {
     /// re-measured on every run and refreshed live in the browser.
     #[serde(skip)]
     pub alive: bool,
+    /// The service answered Ollama's `/api/version` handshake at generation time.
+    /// Only then may the card carry a model panel — see `discover::probe_ollama`.
+    #[serde(skip)]
+    pub ollama_api: bool,
     /// Kept in `splash-state.json` / curation but left off the generated page.
     #[serde(default)]
     pub hidden: bool,
@@ -86,6 +90,7 @@ impl SplashService {
             source: None,
             local_only: false,
             alive: false,
+            ollama_api: false,
             hidden: false,
             icon_specific: false,
             name_specific: false,
@@ -1818,6 +1823,7 @@ fn parse_services_from_arr(arr: &[serde_json::Value]) -> anyhow::Result<Vec<Spla
             source: json_str_any(get("source")).or_else(|| Some("agent".to_string())),
             local_only: v.get("local_only").and_then(|x| x.as_bool()).unwrap_or(false),
             alive: false,
+            ollama_api: false,
             hidden: v.get("hidden").and_then(|x| x.as_bool()).unwrap_or(false),
             // An agent-supplied icon is a guess, so it stays overwritable by anything
             // better (a favicon, or the built-in catalog).

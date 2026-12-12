@@ -28,6 +28,11 @@ genuinely anonymous services fall back to a generic globe.
 browser, so a service that goes down goes red without regenerating anything. The state
 at generation time is baked in too, so the page is still useful with JavaScript off.
 
+**Ollama, live.** The Ollama card shows which model is loaded, lets you load another from
+the models installed on that server, and carries the resident model's numbers — VRAM, GPU
+offload, parameters, quantization, keep-alive and context window. See
+[Ollama cards](#ollama-cards).
+
 **GPU panels.** VRAM, utilisation, temperature and fan for each card, filled in from
 `nvidia-smi` at generation time and refreshed live from [Glances][glances] if you run it.
 
@@ -88,6 +93,11 @@ find, no file ownership to get right.
 > `docker-compose.yml` already sets them. Discovery reads *the host's* listening
 > sockets; inside a private network namespace the container would only ever see itself.
 
+> **Ollama from another machine:** opened as `http://localhost:6420` the Ollama card
+> works out of the box, because Ollama allows localhost. Opened from the LAN as
+> `http://ginger.local:6420` it needs Ollama to allow that origin — see
+> [The one setting this needs](#the-one-setting-this-needs).
+
 **What it can see from inside a container**
 
 | | |
@@ -139,6 +149,7 @@ These exist so a container needs no config file — see `docker-compose.yml`.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `SPLASH_HOSTNAME` | this machine's hostname | How the dashboard is reached. A bare name gets `.local` appended. |
+| `SPLASH_HOST_SUFFIX` | `.local` | Appended to a bare hostname: `ginger` becomes `ginger.local`. |
 | `SPLASH_PORT` | `6420` | Serve the page here. `0` generates once and exits. |
 | `SPLASH_INTERVAL` | `900` | Seconds between rediscoveries. `0` never refreshes. |
 | `SPLASH_DEPLOY` | – | Also copy the finished page here, e.g. `/var/www/html`. |
@@ -147,9 +158,12 @@ These exist so a container needs no config file — see `docker-compose.yml`.
 | `SPLASH_TITLE` | the hostname | Page heading. |
 | `SPLASH_SUBTITLE` | from the hardware | Line under the heading. |
 | `SPLASH_AGENT_URL` | `http://127.0.0.1:11434` | OpenAI-compatible endpoint for optional naming. |
+| `SPLASH_MODEL` | the endpoint's first model | Model for the optional naming pass. |
 | `SPLASH_NO_AGENT` | `false` | Never call an LLM. |
 | `SPLASH_INCLUDE_LOOPBACK` | `false` | Also list services bound to `127.0.0.1` only. |
 | `SPLASH_INCLUDE_EPHEMERAL` | `false` | Also list ports 32768–60999 (usually test noise). |
+| `SPLASH_PROBE_HTTP` | `true` | Ask each port what it is over HTTP — names, icons, and the Ollama handshake. |
+| `SPLASH_HTTP_TIMEOUT_MS` | `1500` | How long one probe may take. |
 | `SPLASH_SPEEDTEST_BYTES` | `8388608` | Speed-test payload size; `0` removes the button. |
 | `SPLASH_INLINE_ICONS` | `true` | Embed icons in the page rather than writing `icons/`. |
 | `SPLASH_MODULES` | – | Sub-dashboards to build: `"Ollama Dashboard"`, `"systemd"`, `"cron"`. |
@@ -165,7 +179,9 @@ These exist so a container needs no config file — see `docker-compose.yml`.
 | `SPLASH_PUBLISH_PEERS` | `true` | Serve `/peers.json` so others can learn from you. |
 | `SPLASH_PEER_CACHE_DAYS` | `30` | How long the page remembers a machine; `0` disables. |
 | `SPLASH_OUTPUT_DIR` | `./server-splash` | Where the page is written. |
+| `SPLASH_OUTPUT_FILE` | `index.html` | Page filename. |
 | `SPLASH_BACKUP_DIR` | `~/.local/share/server-splash/backups` | Pre-deploy backups. |
+| `SPLASH_NO_BACKUP` | `false` | Do not keep copies of files a deploy overwrites. |
 
 > **`SPLASH_GLANCES` is fetched by your browser, not by the server.** `localhost` there
 > means *your* machine, so the GPU and machine panels would silently stay at their
@@ -505,6 +521,81 @@ read the page can read the last-seen addresses in it.
 
 ---
 
+## Ollama cards
+
+The Ollama card is the one service tile that shows live state instead of only linking to
+it. The panel is attached only where the service **answered Ollama's `/api/version`
+handshake** when the page was generated. A name is not proof: a web UI that calls itself
+"Ollama" answers 404 there, and keeps a plain card.
+
+The handshake happens during discovery's normal HTTP pass, so `--no-probe-http`
+(`SPLASH_PROBE_HTTP=false`) leaves a panel only on Ollama's canonical port, where the
+address alone is evidence.
+
+Below the link sits a **loaded** selector. Collapsed, it reads the model currently
+resident in memory. Opened, it lists every model installed on that server, and picking one
+asks Ollama to load it — an empty-prompt `/api/generate`, the documented "load a model"
+call, with a five-minute keep-alive. The panel is disabled until the list arrives, so it
+can never offer a choice it has not checked.
+
+Ollama may keep the previous model resident as well; the card then keeps showing the one
+you picked and counts the others as **+N**, rather than silently switching the display to
+whatever `/api/ps` lists first.
+
+The markup is generated like every other card, so an existing page only grows the panel on
+the next regeneration — upgrading the binary is not enough on its own.
+
+Beside the selector are the numbers for the model that is resident:
+
+| Shown | Meaning | From |
+| --- | --- | --- |
+| **VRAM** | memory the model occupies, and how much of it is on the GPU | `/api/ps` → `size`, `size_vram` |
+| **GPU** | share of the model's memory that sits on the GPU; the rest runs from system RAM | derived from the two above |
+| **model** | parameter count and quantization, e.g. `7.6B Q4_K_M` | `/api/ps` → `details` |
+| **keep-alive** | time until Ollama unloads it, or `pinned` when it never will | `/api/ps` → `expires_at` |
+| **ctx** | the model's context window | `/api/show` → `<arch>.context_length` |
+| **+N** | other models also resident | `/api/ps` |
+
+With no model loaded the selector says so and the panel offers the list anyway, because
+that is exactly when it is most useful: models on disk with nothing in VRAM is a normal
+Ollama idling state, not an error.
+
+### The one setting this needs
+
+**The browser talks to Ollama directly**, not through `splash` — the same way the GPU
+panels talk to Glances. That keeps a static page static, and it means Ollama's own origin
+check still stands between the internet and a model load. It also means Ollama has to
+allow the page's origin. Ollama answers `localhost`/`127.0.0.1` by default and refuses
+everything else, so a dashboard reached as `http://ginger.local:6420` needs:
+
+```bash
+OLLAMA_ORIGINS=http://ginger.local:6420 ollama serve
+# or, for the systemd unit:
+systemctl edit ollama
+#   [Service]
+#   Environment="OLLAMA_ORIGINS=http://ginger.local:6420"
+```
+
+When that is missing, the card says `cannot read ollama — offline, or origin blocked` and
+its tooltip names the exact origin to allow. A wildcard works too but gives up the
+protection, so prefer the one origin.
+
+Two consequences worth knowing:
+
+- an Ollama bound to loopback only (`127.0.0.1:11434`, including the usual Docker mapping)
+  can only be read by a browser running on that machine. Anywhere else the card says so
+  and tells you which URL to open. It deliberately does not fall back to `127.0.0.1`,
+  because in a remote browser that address is *your* Ollama, and showing its models on
+  another machine's card would be a lie;
+- the page and Ollama must agree on HTTP. A dashboard served over HTTPS cannot call an
+  HTTP Ollama, because the browser blocks mixed content.
+
+Without JavaScript the panel is hidden; the card remains a plain link. Loading a model is
+a real action on the server — the page is unauthenticated, so anyone who can reach it (and
+whose origin Ollama allows) can load a model into VRAM.
+
+---
+
 ## Deployment
 
 ### Serving itself (default)
@@ -595,7 +686,9 @@ Four independent sources, merged by port:
 
 Each port is then asked what it is over HTTP, which classifies it and picks up the
 page's `<title>`. Loopback-only services are listed but not linked, and the dynamic port
-range is skipped because it is mostly short-lived test sockets.
+range is skipped because it is mostly short-lived test sockets. The same pass is what
+earns a card its Ollama model panel: a port whose answer mentions Ollama is asked for the
+`/api/version` handshake, and only a real model server gets the picker.
 
 Deeper detail — the icon precedence ladder, what the resync button can and cannot find,
 authoring a sub-dashboard module — is in [docs/DESIGN.md](docs/DESIGN.md).

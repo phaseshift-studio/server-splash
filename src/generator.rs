@@ -221,6 +221,44 @@ fn render_chip(svc: &SplashService) -> String {
     )
 }
 
+/// Ollama's own address: the port the catalog knows, and the name it gives it.
+const OLLAMA_PORT: &str = "11434";
+
+/// Is this card an Ollama server?
+///
+/// `ollama_api` is the answer discovery got from `/api/version`, and it is what grants
+/// the model panel: a web UI can call itself "Ollama" and still have no models to
+/// report (there is one on the author's box at :8082). Ollama's own port is trusted too,
+/// so a run with `--no-probe-http` still gets the panel where it belongs.
+fn is_ollama(svc: &SplashService) -> bool {
+    if svc.script.is_some() {
+        return false;
+    }
+    svc.ollama_api || svc.port.as_deref() == Some(OLLAMA_PORT)
+}
+
+/// The API base the browser should call for this card's Ollama, if it is one.
+///
+/// A loopback-bound Ollama (`local_only`) is reachable only from a browser running on
+/// this machine, so the card names `127.0.0.1`; the page then refuses to guess when it
+/// is opened from somewhere else, because there `127.0.0.1` is the *viewer's* machine.
+fn ollama_base(svc: &SplashService, hostname: &str) -> Option<String> {
+    if !is_ollama(svc) {
+        return None;
+    }
+    let port = svc.port.as_deref()?;
+    let proto = svc.protocol.to_ascii_lowercase();
+    if proto != "http" && proto != "https" {
+        return None;
+    }
+    let host = if svc.local_only {
+        "127.0.0.1"
+    } else {
+        svc.host_override.as_deref().unwrap_or(hostname)
+    };
+    Some(format!("{proto}://{host}:{port}"))
+}
+
 fn render_card(svc: &SplashService, hostname: &str, inline_icons: bool) -> String {
     // A declared script has no URL and no probe: it is a button that runs a command.
     if let Some(id) = svc.script.as_deref() {
@@ -242,6 +280,13 @@ fn render_card(svc: &SplashService, hostname: &str, inline_icons: bool) -> Strin
     } else {
         "status-down"
     };
+
+    // Ollama's card carries a control, so it cannot itself be an anchor: a `<select>`
+    // inside an `<a>` is invalid and every click on it would navigate. The link moves
+    // to an inner `.card-top` and the card becomes a column.
+    if let Some(base) = ollama_base(svc, hostname) {
+        return render_ollama_card(svc, href.as_deref(), probe, initial, &base, inline_icons);
+    }
 
     let tag = if href.is_some() { "a" } else { "div" };
     let mut out = String::new();
@@ -266,6 +311,73 @@ fn render_card(svc: &SplashService, hostname: &str, inline_icons: bool) -> Strin
     ));
     out.push_str(&format!("  {}\n", render_chip(svc)));
     out.push_str(&format!("</{tag}>\n"));
+    out
+}
+
+/// An Ollama card: the ordinary service card, plus the model that is loaded and the
+/// list of models that could be.
+///
+/// The model list and every number in the panel come from Ollama in the *browser*
+/// (`/api/tags`, `/api/ps`), for the same reason the GPU panel reads Glances there: the
+/// page is static, and a value baked in at build time would be fifteen minutes stale.
+/// The generated markup therefore ships the empty, honest shell — "reading ollama…" —
+/// and the script fills it in, or replaces it with the reason it could not.
+fn render_ollama_card(
+    svc: &SplashService,
+    href: Option<&str>,
+    probe: Option<&str>,
+    initial: &str,
+    base: &str,
+    inline_icons: bool,
+) -> String {
+    // `data-probe` stays on the outer card: the status classes are applied to whatever
+    // element carries it, and they must stay on `.card` for the icon and border styles.
+    let mut out = String::new();
+    out.push_str(&format!(
+        "<div class=\"card {initial}{local}{unlinked} ollama-card\" data-service=\"{}\" data-ollama=\"{}\"",
+        esc_attr(&svc.name),
+        esc_attr(base),
+        local = if svc.local_only { " local-only" } else { "" },
+        unlinked = if href.is_none() { " no-link" } else { "" },
+    ));
+    if let Some(p) = probe {
+        out.push_str(&format!(" data-probe=\"{}\"", esc_attr(p)));
+    }
+    out.push_str(">\n");
+
+    let tag = if href.is_some() { "a" } else { "div" };
+    out.push_str(&format!("  <{tag} class=\"card-top\""));
+    if let Some(h) = href {
+        out.push_str(&format!(" href=\"{}\"", esc_attr(h)));
+    }
+    out.push_str(">\n");
+    out.push_str("    <span class=\"status-icon\" aria-hidden=\"true\">&#x25CF;</span>\n");
+    out.push_str(&render_icon(svc, inline_icons));
+    out.push_str(&format!(
+        "    <div class=\"info\"><span class=\"name\">{}</span><br><span class=\"desc\">{}</span></div>\n",
+        esc_attr(&svc.name),
+        esc_attr(&svc.desc)
+    ));
+    out.push_str(&format!("    {}\n", render_chip(svc)));
+    out.push_str(&format!("  </{tag}>\n"));
+
+    // The select is the model display too: collapsed, it reads the loaded model. It is
+    // disabled until the models actually arrive, so it can never offer a blind choice.
+    out.push_str("  <div class=\"ollama-panel\">\n");
+    out.push_str("    <div class=\"ollama-row\">\n");
+    out.push_str("      <span class=\"ollama-kicker\">loaded</span>\n");
+    out.push_str(&format!(
+        "      <select class=\"ollama-select\" aria-label=\"Model loaded on {}\" disabled>\n",
+        esc_attr(&svc.name)
+    ));
+    out.push_str("        <option>reading ollama&#x2026;</option>\n");
+    out.push_str("      </select>\n");
+    out.push_str("    </div>\n");
+    out.push_str(
+        "    <div class=\"ollama-stats\" aria-live=\"polite\"><span class=\"ollama-note\">reading ollama&#x2026;</span></div>\n",
+    );
+    out.push_str("  </div>\n");
+    out.push_str("</div>\n");
     out
 }
 
@@ -1003,6 +1115,81 @@ mod tests {
     }
 
     #[test]
+    fn an_ollama_card_carries_the_model_panel() {
+        let s = svc("Ollama", Some("11434"), "Host Services");
+        let html = render_card(&s, "ginger.local", true);
+
+        assert!(html.starts_with("<div class=\"card "), "a control cannot live inside an <a>: {html}");
+        assert!(html.contains("ollama-card"), "{html}");
+        assert!(html.contains(r#"data-ollama="http://ginger.local:11434""#), "{html}");
+        assert!(
+            html.contains(r#"<a class="card-top" href="http://ginger.local:11434">"#),
+            "the link moves inside the card: {html}"
+        );
+        assert!(html.contains("ollama-select"), "the model control: {html}");
+        assert!(html.contains("reading ollama"), "the shell is honest before any script runs: {html}");
+        // The status classes are applied to whichever element carries the probe, and the
+        // icon's colour is keyed off `.card.status-*`, so the probe must stay on the card.
+        assert!(html.contains(r#"data-probe="http://ginger.local:11434/""#), "{html}");
+    }
+
+    #[test]
+    fn an_ollama_card_on_a_custom_port_needs_a_verified_api() {
+        // A container called `ollama` is a hint, not proof. Without the /api/version
+        // handshake the card is an ordinary card.
+        let mut docker = svc("LLM box", Some("12000"), "Host Services");
+        docker.id = Some("docker:ollama".into());
+        docker.name = "Ollama".into();
+        assert!(
+            !render_card(&docker, "h", true).contains("data-ollama"),
+            "a name is not an API: {}",
+            render_card(&docker, "h", true)
+        );
+
+        docker.ollama_api = true;
+        assert!(
+            render_card(&docker, "h", true).contains(r#"data-ollama="http://h:12000""#),
+            "the probe said yes, so the panel belongs here"
+        );
+    }
+
+    #[test]
+    fn a_web_ui_called_ollama_gets_no_model_panel() {
+        // The real case that forced the probe: a web UI titled "Ollama" on a port that
+        // is not Ollama's. It is still a card — just not one with a model picker.
+        let mut ui = svc("Ollama", Some("8082"), "Host Services");
+        ui.desc = "Local LLM inference server".into();
+        let html = render_card(&ui, "ginger.local", true);
+        assert!(!html.contains("data-ollama"), "not a model server: {html}");
+        assert!(!html.contains("ollama-select"), "no picker: {html}");
+        assert!(html.contains(r#"<a class="card status-"#), "it is still a plain card: {html}");
+    }
+
+    #[test]
+    fn ollamas_own_port_is_trusted_without_a_probe() {
+        // `--no-probe-http` leaves no handshake; the canonical port is still Ollama's.
+        let s = svc("Ollama", Some("11434"), "Host Services");
+        assert!(render_card(&s, "ginger.local", true).contains("data-ollama"));
+    }
+
+    #[test]
+    fn a_loopback_ollama_card_names_loopback() {
+        let mut local = svc("Ollama", Some("11434"), "Host Services");
+        local.local_only = true;
+        let html = render_card(&local, "ginger.local", true);
+        assert!(html.contains(r#"data-ollama="http://127.0.0.1:11434""#), "{html}");
+        assert!(html.contains("localhost only"), "the card still says why nothing loads elsewhere: {html}");
+    }
+
+    #[test]
+    fn an_ollama_card_escapes_what_it_puts_in_attributes() {
+        let mut evil = svc("Ollama", Some("11434"), "Host Services");
+        evil.desc = "x\" onmouseover=\"alert(1)".to_string();
+        let html = render_card(&evil, "ginger.local", true);
+        assert!(!html.contains("onmouseover=\"alert"), "attributes stay quoted: {html}");
+    }
+
+    #[test]
     fn initial_status_reflects_the_generation_time_probe() {
         let mut up = svc("Ollama", Some("11434"), "Host Services");
         up.alive = true;
@@ -1196,6 +1383,7 @@ mod tests {
                         scheme: "http".into(),
                         status: 200,
                         server: Some("nginx".into()),
+                        ollama: false,
                         title: l.title.map(String::from),
                         icon: l.favicon.map(|ext| FetchedIcon {
                             // Real bytes: a stub that is not a decodable image renders

@@ -166,6 +166,7 @@ impl Catalog {
         out.port = Some(svc.port.to_string());
         out.local_only = !svc.remote_reachable;
         out.alive = svc.http.is_some();
+        out.ollama_api = svc.http.as_ref().is_some_and(|h| h.ollama);
 
         // Scheme first: it decides which fallbacks make sense.
         let protocol = self
@@ -655,6 +656,39 @@ mod tests {
     }
 
     #[test]
+    fn only_the_api_handshake_grants_the_model_panel() {
+        let cat = Catalog::load(Path::new("/nonexistent/overrides.toml"));
+
+        // A web UI called Ollama on a port that is not Ollama's: the HTTP probe answered,
+        // but /api/version did not, so the card must stay an ordinary card.
+        let mut ui = svc(8082, Some("open-webui"), None, Some("node"));
+        ui.http = Some(HttpInfo {
+            scheme: "http".into(),
+            status: 200,
+            server: None,
+            title: Some("Ollama".into()),
+            icon: None,
+            ollama: false,
+        });
+        let resolved = cat.resolve(&ui, "ginger.local", true).unwrap();
+        assert!(!resolved.ollama_api, "a title mentioning Ollama is not the API");
+
+        // The same shape on a real Ollama answers the handshake and keeps the panel.
+        let mut real = svc(11438, None, None, Some("ollama"));
+        real.http = Some(HttpInfo {
+            scheme: "http".into(),
+            status: 200,
+            server: None,
+            title: None,
+            icon: None,
+            ollama: true,
+        });
+        let resolved = cat.resolve(&real, "ginger.local", true).unwrap();
+        assert_eq!(resolved.name, "Ollama");
+        assert!(resolved.ollama_api, "the probe said yes");
+    }
+
+    #[test]
     fn unknown_port_falls_back_to_http_title() {
         let cat = Catalog::load(Path::new("/nonexistent/overrides.toml"));
         let mut s = svc(43210, None, None, Some("mystery"));
@@ -662,6 +696,7 @@ mod tests {
             scheme: "http".into(),
             status: 200,
             server: None,
+            ollama: false,
             title: Some("My Custom Tool".into()),
             icon: None,
         });
@@ -679,6 +714,7 @@ mod tests {
             scheme: "http".into(),
             status: 200,
             server: None,
+            ollama: false,
             title: Some("Apache2 Ubuntu Default Page".into()),
             icon: None,
         });
@@ -757,6 +793,7 @@ mod tests {
             scheme: "http".into(),
             status: 200,
             server: None,
+            ollama: false,
             title: title.map(String::from),
             icon: Some(FetchedIcon {
                 bytes: vec![0x89, b'P', b'N', b'G'],
@@ -822,6 +859,7 @@ mod tests {
             scheme: "http".into(),
             status: 200,
             server: None,
+            ollama: false,
             title: Some("Some Custom Tool".into()),
             icon: Some(FetchedIcon {
                 bytes: vec![0x89, b'P', b'N', b'G'],

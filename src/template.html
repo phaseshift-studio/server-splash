@@ -86,6 +86,33 @@
   .link { color: #7aa2f7; font-size: .7rem; white-space: nowrap; }
   .protocol { color: #565f89; margin-right: .2rem; font-weight: normal; font-size: .68rem; }
   .locked { color: #565f89; font-size: .68rem; white-space: nowrap; }
+
+  /* ── ollama cards: which model is loaded, and its numbers ───────── */
+  /* The card is a column so the model control sits *under* the link rather than inside
+     it: a <select> nested in an <a> is invalid and every click would navigate. */
+  .card.ollama-card { flex-direction: column; align-items: stretch; gap: .5rem; cursor: default; }
+  .card-top { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+  .card-top, a.card-top:hover { color: inherit; }
+  .card.local-only .card-top { cursor: default; }
+  .ollama-panel { display: flex; flex-direction: column; gap: .35rem; min-width: 0;
+                  border-top: 1px solid #292e42; padding-top: .45rem; }
+  .ollama-row { display: flex; align-items: center; gap: .4rem; min-width: 0; }
+  .ollama-kicker { color: #565f89; font-size: .6rem; text-transform: uppercase;
+                   letter-spacing: .08em; flex-shrink: 0; }
+  .ollama-select { flex: 1; min-width: 0; background: #16161e; color: #c0caf5;
+                   border: 1px solid #292e42; border-radius: 4px; padding: .22rem .35rem;
+                   font: inherit; font-size: .74rem; cursor: pointer; }
+  .ollama-select:hover:not(:disabled) { border-color: #7aa2f7; }
+  .ollama-select:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
+  .ollama-select:disabled { opacity: .7; cursor: default; }
+  .card.ollama-card[data-busy="1"] .ollama-select { opacity: .55; cursor: progress; }
+  .ollama-stats { display: flex; flex-wrap: wrap; gap: .15rem .5rem; min-width: 0; }
+  .ostat { color: #a9b1d6; font-size: .66rem; white-space: nowrap; }
+  .ostat-k { color: #565f89; margin-right: .15rem; }
+  .ostat b { color: #c0caf5; font-weight: 600; }
+  .ollama-note { color: #565f89; font-size: .64rem; }
+  .ollama-note.bad { color: #ff8f8f; }
+
   footer { margin-top: 3rem; color: #3d425a; font-size: .72rem; text-align: center; }
   footer a { color: #565f89; text-decoration: none; border-bottom: 1px dotted #3d425a; }
   footer a:hover { color: #7aa2f7; border-bottom-color: #7aa2f7; }
@@ -165,6 +192,11 @@
   .modal-repeat select:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
   .modal-hint { color: #565f89; font-size: .72rem; margin-left: auto; }
 </style>
+<noscript><style>
+  /* The model panel is filled in by script — the model list lives on the Ollama server,
+     not in this file — so with scripting off there is nothing true to show in it. */
+  .ollama-panel { display: none; }
+</style></noscript>
 </head>
 <body>
 
@@ -277,6 +309,299 @@ async function probeCard(card) {
 
 function refreshStatus() {
   document.querySelectorAll('.card[data-probe]').forEach(probeCard);
+}
+
+// ─────────────────────────── ollama model panel ───────────────────────────
+// Ollama's card is the one card that shows state instead of just linking to it. All
+// of it comes from Ollama's own API, fetched by the *browser*: the page is static, so
+// the generator can only ship the shell. Selecting a model asks Ollama to load it —
+// that is how the loaded model is chosen — and /api/ps then reports what is resident.
+//
+// Ollama only answers origins it was told about, so a dashboard reached by any name
+// other than this machine's own needs OLLAMA_ORIGINS (see the README). The card says
+// so rather than pretending the model list is empty.
+const OLLAMA_POLL_MS = 15000;
+const OLLAMA_LOAD_TIMEOUT_MS = 5 * 60 * 1000;
+const ollamaCards = new WeakMap();
+
+function isLoopbackHost(host) {
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+// Everything a card needs, resolved once: the API base, and whether this browser is
+// even allowed to ask that base. A loopback Ollama belongs to the machine the page is
+// served from, but 127.0.0.1 in *another* browser is the viewer's own Ollama — so the
+// panel is only filled when the page itself was opened on that machine.
+function ollamaOpenCard(card) {
+  let url;
+  try {
+    url = new URL(card.dataset.ollama, location.href);
+  } catch (e) {
+    return { base: '', blocked: 'invalid ollama address' };
+  }
+  const loopback = isLoopbackHost(url.hostname);
+  if (loopback && !isLoopbackHost(location.hostname)) {
+    const here = 'http://127.0.0.1' + (location.port ? ':' + location.port : '');
+    return {
+      base: url.origin,
+      blocked: 'localhost only \u2014 open this page at ' + here + ' on that machine',
+    };
+  }
+  return { base: url.origin, blocked: '' };
+}
+
+async function ollamaJson(url, init) {
+  const resp = await fetch(url, Object.assign({ cache: 'no-store' }, init));
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  const type = resp.headers.get('content-type') || '';
+  if (type.indexOf('json') === -1) {
+    // A proxy or a captive portal answering for Ollama gives an HTML page; saying so
+    // beats JSON.parse's "Unexpected token <".
+    throw new Error('answer was not JSON (' + (type || 'no content type') + ')');
+  }
+  return resp.json();
+}
+
+function ollamaNote(text, bad) {
+  const el = document.createElement('span');
+  el.className = 'ollama-note' + (bad ? ' bad' : '');
+  el.textContent = text;
+  return el;
+}
+
+function ollamaStat(label, value, title) {
+  const el = document.createElement('span');
+  el.className = 'ostat';
+  const k = document.createElement('span');
+  k.className = 'ostat-k';
+  k.textContent = label;
+  const v = document.createElement('b');
+  v.textContent = value;
+  el.appendChild(k);
+  el.appendChild(v);
+  if (title) el.title = title;
+  return el;
+}
+
+function remainText(iso) {
+  const until = Date.parse(iso);
+  if (!until) return null;
+  const secs = Math.round((until - Date.now()) / 1000);
+  if (secs <= 0) return 'expired';
+  if (secs < 90) return secs + 's';
+  if (secs < 5400) return Math.round(secs / 60) + 'm';
+  if (secs < 172800) return Math.round(secs / 3600) + 'h';
+  if (secs < 400 * 86400) return Math.round(secs / 86400) + 'd';
+  // `keep_alive: -1` is Ollama's "never unload", reported as an expiry centuries away.
+  // Reading that as "2319-03-24" would be technically true and practically noise.
+  return 'pinned';
+}
+
+// The single place that writes the panel. It reads only from the card's state, so a
+// failed refresh can keep the last good model visible instead of blanking the card.
+function ollamaPaint(card, st) {
+  const sel = card.querySelector('.ollama-select');
+  const stats = card.querySelector('.ollama-stats');
+  if (!sel || !stats) return;
+
+  const names = st.models.slice();
+  if (st.pending && names.indexOf(st.pending) === -1) names.push(st.pending);
+  // The model just chosen wins over whatever /api/ps happens to list first: a load that
+  // leaves the previous model resident too must not read as "your pick did nothing".
+  const primary = st.pending ? null : (st.chosen ? (st.loaded.find(m => m.name === st.chosen) || null) : (st.loaded[0] || null));
+
+  sel.textContent = '';
+  if (!primary && !st.pending) sel.appendChild(new Option('\u2014 no model loaded \u2014', ''));
+  names.forEach(name => sel.appendChild(new Option(name, name)));
+  sel.value = st.pending || (primary ? primary.name : '');
+  if (sel.value === '') sel.selectedIndex = 0;
+  // A model list with nothing loaded is exactly when the control is most useful.
+  sel.disabled = !!st.pending || names.length === 0;
+  if (st.blocked) sel.disabled = true;
+  card.dataset.busy = st.pending ? '1' : '0';
+
+  stats.textContent = '';
+  if (st.blocked) {
+    sel.textContent = '';
+    const none = new Option('unavailable', '');
+    sel.appendChild(none);
+    sel.selectedIndex = 0;
+    const note = ollamaNote(st.blocked, true);
+    note.title = 'Ollama is bound to loopback on that machine, so no other browser can '
+      + 'reach it. Open this dashboard on the machine running Ollama.';
+    stats.appendChild(note);
+    return;
+  }
+  if (st.error) {
+    const note = ollamaNote('cannot read ollama \u2014 offline, or origin blocked', true);
+    note.title = 'The browser asks ' + st.base + ' directly and got: ' + st.error.message
+      + '\n\nIf Ollama is running, it is refusing this page\u2019s origin. Start it with '
+      + 'OLLAMA_ORIGINS=' + location.origin + ' (or add that to the systemd unit / '
+      + 'compose environment) and reload.';
+    stats.appendChild(note);
+    if (!st.models.length) return;
+  }
+  if (st.pending) {
+    stats.appendChild(ollamaNote('loading ' + st.pending + '\u2026 this can take a while for a large model'));
+    return;
+  }
+  if (!primary) {
+    stats.appendChild(ollamaNote(
+      st.models.length ? 'idle \u2014 pick a model to load it' : 'no models installed'
+    ));
+    return;
+  }
+
+  const d = primary.details || {};
+  const total = Number(primary.size) || 0;
+  const vram = Number(primary.size_vram) || 0;
+  const offload = total > 0 ? Math.round(100 * Math.min(vram, total) / total) : null;
+  const params = d.parameter_size || '';
+  const quant = d.quantization_level || d.format || '';
+  const family = (d.families && d.families[0]) || d.family || '';
+  const expires = remainText(primary.expires_at);
+  const more = st.loaded.length - 1;
+
+  if (vram > 0 || total > 0) {
+    stats.appendChild(ollamaStat('VRAM', gib(vram || total),
+      'Resident ' + gib(total) + ' \u00b7 on GPU ' + gib(vram)));
+  }
+  if (offload !== null) {
+    stats.appendChild(ollamaStat('GPU', offload + '%',
+      offload === 100 ? 'all layers on the GPU' : 'the rest is in system RAM \u2014 slower'));
+  }
+  if (params || quant) {
+    stats.appendChild(ollamaStat('model', [params, quant].filter(Boolean).join(' '),
+      (family ? family + ' \u00b7 ' : '') + (primary.digest || '')));
+  }
+  if (expires) {
+    stats.appendChild(ollamaStat('keep-alive', expires,
+      expires === 'pinned'
+        ? 'pinned \u2014 stays loaded until something unloads it'
+        : 'unloads at ' + (primary.expires_at || '') + ' unless used again'));
+  }
+  if (more > 0) {
+    stats.appendChild(ollamaStat('+', String(more),
+      st.loaded.slice(1).map(m => m.name).join('\n') + '\nloaded too'));
+  }
+
+  // Context length is the one number /api/ps does not carry; ask once per model.
+  const arch = d.family || family;
+  if (arch) {
+    const shown = primary.name;
+    ollamaContext(st, primary.name, arch).then(ctx => {
+      const current = card.querySelector('.ollama-select');
+      if (!ctx || !current || current.value !== shown) return;   // the model moved on
+      stats.appendChild(ollamaStat('ctx', Math.round(ctx / 1024) + 'K', 'context window, tokens'));
+    });
+  }
+}
+
+// `/api/show` carries the context window; the answer per model never changes, so the
+// card caches it for the life of the page.
+function ollamaContext(st, model, arch) {
+  if (Object.prototype.hasOwnProperty.call(st.show, model)) {
+    return Promise.resolve(st.show[model]);
+  }
+  st.show[model] = null;
+  return ollamaJson(st.base + '/api/show', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: model, name: model }),
+  }).then(info => {
+    const details = info.details || {};
+    const fields = info.model_info || {};
+    const name = fields['general.architecture'] || arch;
+    const ctx = details.context_length
+      || (name && fields[name + '.context_length'])
+      || null;
+    st.show[model] = Number(ctx) || null;
+    return st.show[model];
+  }).catch(() => null);
+}
+
+async function ollamaRefresh(card) {
+  const st = ollamaCards.get(card);
+  if (!st || st.busy || !st.base || st.blocked) return;
+  try {
+    const [ps, tags] = await Promise.all([
+      ollamaJson(st.base + '/api/ps'),
+      ollamaJson(st.base + '/api/tags'),
+    ]);
+    st.error = null;
+    st.models = (tags.models || []).map(m => m && m.name).filter(Boolean).sort();
+    st.loaded = (ps.models || []).filter(m => m && m.name);
+    if (st.chosen && !st.loaded.some(m => m.name === st.chosen)) {
+      st.chosen = null;   // it was evicted, or unloaded by someone else
+    }
+  } catch (e) {
+    st.error = e;
+  }
+  ollamaPaint(card, st);
+}
+
+async function ollamaLoad(card, name) {
+  const st = ollamaCards.get(card);
+  if (!st || st.busy || !name || !st.base) return;
+  st.busy = true;
+  st.pending = name;
+  st.error = null;
+  ollamaPaint(card, st);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OLLAMA_LOAD_TIMEOUT_MS);
+  try {
+    // An empty prompt with stream:false is Ollama's "load this model" call; it answers
+    // once the model is resident, which for a large one is minutes, not milliseconds.
+    await ollamaJson(st.base + '/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: name, keep_alive: '5m', stream: false }),
+      signal: controller.signal,
+    });
+    st.chosen = name;
+  } catch (e) {
+    st.error = e.name === 'AbortError'
+      ? new Error('the load did not finish within 5 minutes')
+      : e;
+  } finally {
+    clearTimeout(timer);
+    st.busy = false;
+    st.pending = null;
+    // Let the refresh paint the new state: painting here would briefly call a loaded
+    // model "idle", because /api/ps has not been asked since the load finished.
+    ollamaRefresh(card);
+  }
+}
+
+function initOllamaCard(card) {
+  if (!card || card.dataset.ollamaReady) return;
+  card.dataset.ollamaReady = '1';
+
+  const opened = ollamaOpenCard(card);
+  const st = {
+    base: opened.base,
+    blocked: opened.blocked,
+    busy: false,
+    pending: null,
+    chosen: null,
+    error: null,
+    models: [],
+    loaded: [],
+    show: {},
+  };
+  ollamaCards.set(card, st);
+
+  const sel = card.querySelector('.ollama-select');
+  if (sel) sel.addEventListener('change', () => ollamaLoad(card, sel.value));
+
+  if (st.blocked) { ollamaPaint(card, st); return; }
+  ollamaRefresh(card);
+  setInterval(() => ollamaRefresh(card), OLLAMA_POLL_MS);
+}
+
+function initOllamaCards(root) {
+  (root || document).querySelectorAll('.card[data-ollama]').forEach(initOllamaCard);
 }
 
 // ─────────────────────────── GPU stats ───────────────────────────
@@ -451,24 +776,69 @@ function buildCard(port) {
   const href = scheme + '://' + host + ':' + port;
   const probe = (protocol === 'http' || protocol === 'https') ? href : null;
 
-  const el = document.createElement(probe ? 'a' : 'div');
-  el.className = 'card status-unknown' + (probe ? '' : ' no-link');
-  if (probe) {
-    el.href = href;
-    el.dataset.probe = probe;
-  }
-  el.dataset.service = name;
-  el.dataset.resynced = '1';
-  el.innerHTML =
+  const inner =
     '<span class="status-icon" aria-hidden="true">\u25CF</span>' +
     (icon.indexOf('/') !== -1
       ? '<span class="icon"><img class="icon-img" src="' + icon + '" alt=""></span>'
       : '<span class="icon">' + icon + '</span>') +
     '<div class="info"><span class="name"></span><br><span class="desc"></span></div>' +
     '<div class="link-wrap"><span class="protocol">' + protocol + ':</span><span class="link">:' + port + '</span></div>';
+
+  // Ollama found on resync gets the same model panel the generator would have drawn —
+  // it is 11434 by definition, which is what the catalog keys it on.
+  const ollama = port === 11434;
+  let el;
+  if (ollama) {
+    el = document.createElement('div');
+    el.className = 'card status-unknown ollama-card' + (probe ? '' : ' no-link');
+    if (probe) el.dataset.probe = probe;
+    el.dataset.ollama = scheme + '://' + host + ':' + port;
+    const top = document.createElement(probe ? 'a' : 'div');
+    top.className = 'card-top';
+    if (probe) top.href = href;
+    top.innerHTML = inner;
+    el.appendChild(top);
+    el.appendChild(ollamaPanel());
+  } else {
+    el = document.createElement(probe ? 'a' : 'div');
+    el.className = 'card status-unknown' + (probe ? '' : ' no-link');
+    if (probe) {
+      el.href = href;
+      el.dataset.probe = probe;
+    }
+    el.innerHTML = inner;
+  }
+  el.dataset.service = name;
+  el.dataset.resynced = '1';
   el.querySelector('.name').textContent = name;
   el.querySelector('.desc').textContent = desc;
   return { el, group, probe };
+}
+
+// The DOM twin of the panel `render_ollama_card` writes; keeping them identical is what
+// lets a resynced Ollama card look exactly like a generated one.
+function ollamaPanel() {
+  const panel = document.createElement('div');
+  panel.className = 'ollama-panel';
+  const row = document.createElement('div');
+  row.className = 'ollama-row';
+  const kicker = document.createElement('span');
+  kicker.className = 'ollama-kicker';
+  kicker.textContent = 'loaded';
+  const select = document.createElement('select');
+  select.className = 'ollama-select';
+  select.disabled = true;
+  select.setAttribute('aria-label', 'Model loaded on Ollama');
+  select.appendChild(new Option('reading ollama\u2026', ''));
+  row.appendChild(kicker);
+  row.appendChild(select);
+  const stats = document.createElement('div');
+  stats.className = 'ollama-stats';
+  stats.setAttribute('aria-live', 'polite');
+  stats.appendChild(ollamaNote('reading ollama\u2026'));
+  panel.appendChild(row);
+  panel.appendChild(stats);
+  return panel;
 }
 
 function gridFor(group) {
@@ -610,6 +980,8 @@ async function resync() {
     if (probe) probeCard(el); else setStatus(el, 'unknown');
     added++;
   }
+  // A resynced Ollama card carries no model panel until it is opened.
+  initOllamaCards();
 
   btn.disabled = false;
   const bits = [];
@@ -1090,6 +1462,7 @@ setInterval(renderGPUs, 3000);
 renderSystem();
 setInterval(renderSystem, 3000);
 setInterval(refreshStatus, 30000);
+initOllamaCards();
 </script>
 
 <!-- CACHE -->
